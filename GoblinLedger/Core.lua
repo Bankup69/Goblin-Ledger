@@ -1,7 +1,7 @@
 -- Goblin Ledger: core, saved data, events, slash commands.
 local ADDON, GL = ...
 _G.GoblinLedger = GL
-GL.version = "0.2.0"
+GL.version = "0.3.0"
 
 GL.COLORS = {
   gold = "|cffd4af37", white = "|cffffffff", grey = "|cff9d9d9d", green = "|cff1eff00",
@@ -26,6 +26,7 @@ GL.DEFAULTS = {
     resalePct = 60,
     goldPerHour = 50,        -- what your time is worth, for "buy vs go get it"
     fetchMinutes = 15,       -- typical trip to fetch a recipe in the world
+    useFavor = false,        -- plan with recipes bought with Merchant's Favor
     -- Live prices
     livePrices = true,
     liveMaxAge = 30,         -- minutes a live AH scan beats the hourly data
@@ -248,7 +249,7 @@ function GL:DebugReport()
   local n, seen = 0, 0
   for _ in pairs(self.Recipes.byKey) do n = n + 1 end
   for _ in pairs(self.db.recipes) do seen = seen + 1 end
-  print("  Recipes: " .. n .. " in database, " .. seen .. " seen in game")
+  print("  Recipes: " .. n .. " in database (" .. self.Recipes:Build() .. "), " .. seen .. " seen in game")
   print("  Map coordinates calibrated:", has(self.db.coordCalibrated), "(talk to any vendor/trainer once)")
   print("  TomTom arrows:", has(TomTom))
   print("  Known-recipe check (IsPlayerSpell):", has(IsPlayerSpell or IsSpellKnown))

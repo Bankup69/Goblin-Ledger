@@ -83,6 +83,8 @@ UI:AddTab("settings", "Settings", function(p)
   c2:Gap()
   c2:Slider("goldPerHour", "My time is worth", 0, 500, 10, function(v) return v .. "g / hour" end)
   c2:Slider("fetchMinutes", "Trip to fetch a recipe", 1, 60, 1, function(v) return v .. " min" end)
+  c2:Check("useFavor", "Plan with Merchant's Favor recipes",
+    "Forever's new recipes mostly cost Merchant's Favor (from Waylaid Crates), not gold. Turn on if you have Favor to spend.")
   c2:Note("Used for \"buy it on the AH or go get it?\" A vendor recipe costs its price plus your travel time.")
 
   -- Column 3: tooltip, look, characters -----------------------------------------

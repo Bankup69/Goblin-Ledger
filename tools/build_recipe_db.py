@@ -1,141 +1,136 @@
 #!/usr/bin/env python3
 """
-Builds GoblinLedger/DB/RecipeDB.lua from the open-source vmangos world database
-(vanilla 1.12 data: recipes, materials, exact skill-up colours, trainers, vendors,
-NPC coordinates, flight masters).
+Builds GoblinLedger/DB/RecipeDB.lua for WoW Forever.
 
-    python build_recipe_db.py path/to/world_full_14_june_2021.sql
+Recipes, materials, outputs, skill-up colours, trainer fees, recipe items, vendor prices and
+drop sources come from WoW Forever's own client tables (build in the header below), as
+published by the open-source SkillUp Forever addon (github.com/cjber/skillup-forever, GPL-3.0),
+whose data is generated from wago.tools DB2 exports of the Forever client plus CMaNGOS classic-db.
+Their files are read as plain data (tools/luadata.py) - never executed.
 
-Source: https://github.com/brotalnia/database (vmangos project). Factual game data.
+NPC names, factions and world coordinates, recipe vendors and flight masters come from the
+vmangos world database (github.com/brotalnia/database, GPL).
+
+Merchant's Favor vendors (new in Forever, not in any database) are listed by hand from
+conquestcapped.com's Forever new-recipes guide.
+
+    python build_recipe_db.py <skillup-forever Data dir> <vmangos world_full.sql>
 """
-import sys
 import os
+import re
+import sys
 from collections import defaultdict
+
+import luadata
 import sqldump
 
-SKILLS = {171: "Alchemy", 164: "Blacksmithing", 333: "Enchanting", 202: "Engineering",
-          165: "Leatherworking", 197: "Tailoring", 185: "Cooking", 129: "First Aid", 186: "Mining"}
-LAST_BUILD = 5875   # 1.12.1
-LAST_PATCH = 10     # vmangos patch index for 1.12
-EFFECT_CREATE_ITEM, EFFECT_ENCHANT, EFFECT_LEARN = 24, 53, 36
-ALLIANCE, HORDE = 2, 4
+SKILL_NAMES = {171: "Alchemy", 164: "Blacksmithing", 333: "Enchanting", 202: "Engineering",
+               165: "Leatherworking", 197: "Tailoring", 185: "Cooking", 129: "First Aid", 186: "Mining",
+               40: "Poisons"}
+RANK_NAMES = {75: "Apprentice", 150: "Journeyman", 225: "Expert", 300: "Artisan"}
+LAST_BUILD, LAST_PATCH = 5875, 10
 
-
-def latest(rows, key, ver="build", cap=LAST_BUILD):
-    best = {}
-    for r in rows:
-        if r.get(ver) is not None and r[ver] > cap:
-            continue
-        k = r[key] if isinstance(key, str) else tuple(r[x] for x in key)
-        if k not in best or (r.get(ver) or 0) >= (best[k].get(ver) or 0):
-            best[k] = r
-    return best
+# Forever's Merchant's Favor recipe vendors (Alliance camp: Azeroth Commerce Authority, Three Corners,
+# Redridge Mountains; Horde camp: Durotar Supply and Logistics, west of the Crossroads, The Barrens).
+FAVOR_VENDORS = {
+    "Leatherworking": ("Daniel Stitchsong", "Pawani"),
+    "Tailoring": ("Mivin Shadowweave", "Jim'bek"),
+    "Blacksmithing": ("Stondry Darkhammer", "Gor'mak"),
+    "Enchanting": ("Alynsia", "Beneris"),
+    "Alchemy": ("Nina Surefire", "Apothecary Durelle"),
+    "Engineering": ("Fritz Fizzle", "Fizzlefuse"),
+    "Cooking": ("Kalsey Sanden", "Aza'bek"),
+}
+FAVOR_PLACES = ("Three Corners, Redridge Mountains", "west of the Crossroads, The Barrens")
 
 
 def lua_str(s):
     return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ") + '"'
 
 
-def main(path, out_path):
-    t = sqldump.read_tables(path, [
-        "skill_line_ability", "spell_template", "item_template", "npc_trainer", "npc_trainer_template",
-        "npc_vendor", "npc_vendor_template", "creature_template", "creature", "faction_template", "taxi_nodes"])
-    sla = latest(t["skill_line_ability"], "id")
-    spells = latest(t["spell_template"], "entry")
+def latest(rows, key, ver, cap):
+    best = {}
+    for r in rows:
+        if r.get(ver) is not None and r[ver] > cap:
+            continue
+        k = r[key]
+        if k not in best or (r.get(ver) or 0) >= (best[k].get(ver) or 0):
+            best[k] = r
+    return best
+
+
+def forever_header(path):
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            m = re.search(r"Source: (wago\.tools DB2, \S+ [\d.]+, [\d-]+)", line)
+            if m:
+                return m.group(1)
+    return "unknown build"
+
+
+def main(fdir, sql, out_path):
+    fe = {}
+    for name in ("Recipes", "Thresholds", "Trainer", "Vendor", "Sources"):
+        fe.update(luadata.read_ns(os.path.join(fdir, name + ".lua")))
+    build = forever_header(os.path.join(fdir, "Thresholds.lua"))
+
+    t = sqldump.read_tables(sql, ["skill_line_ability", "item_template", "npc_vendor", "npc_vendor_template",
+                                  "creature_template", "creature", "faction_template", "taxi_nodes"])
     items = latest(t["item_template"], "entry", "patch", LAST_PATCH)
     ctpl = latest(t["creature_template"], "entry", "patch", LAST_PATCH)
-    factions = latest(t["faction_template"], "id")
+    factions = {r["id"]: r for r in t["faction_template"]}
+    auto = {r["spell_id"] for r in t["skill_line_ability"] if r["learn_on_get_skill"]}
 
-    def side(faction_id):
-        f = factions.get(faction_id)
+    def side(fid):
+        f = factions.get(fid)
         if not f:
             return "N"
         mine = (f["our_mask"] or 0) | (f["friendly_mask"] or 0)
         hostile = f["hostile_mask"] or 0
-        a = bool(mine & ALLIANCE) or not (hostile & ALLIANCE)
-        h = bool(mine & HORDE) or not (hostile & HORDE)
-        if a and h:
-            return "N"
-        return "A" if a else ("H" if h else "X")
+        a = bool(mine & 2) or not (hostile & 2)
+        h = bool(mine & 4) or not (hostile & 4)
+        return "N" if (a and h) else ("A" if a else ("H" if h else "X"))
 
-    def taught(spell_id):
-        """A trainer/recipe spell may be a 'teach' spell; follow it to the craft."""
-        sp = spells.get(spell_id)
-        if sp and sp["effect1"] == EFFECT_LEARN and sp["effectTriggerSpell1"]:
-            return sp["effectTriggerSpell1"]
-        return spell_id
+    names = {sid: nm for sl in fe["RecipeNames"].values() for nm, sid in sl.items()}
 
-    # --- recipes -------------------------------------------------------------
-    recipes = {}
-    for r in sla.values():
-        skill = SKILLS.get(r["skill_id"])
-        sp = spells.get(r["spell_id"])
-        if not skill or not sp:
+    # ---- recipes (Forever) ------------------------------------------------------
+    recipes, used_npcs = {}, set()
+    for sid, th in fe["Thresholds"].items():
+        rd = fe["RecipeData"].get(sid)
+        if not rd or sid not in names:
             continue
-        effect = sp["effect1"]
-        if effect not in (EFFECT_CREATE_ITEM, EFFECT_ENCHANT):
+        prof = SKILL_NAMES.get(rd["skillLine"])
+        if not prof:
             continue
-        reagents = []
-        for i in range(1, 9):
-            rid, cnt = sp[f"reagent{i}"], sp[f"reagentCount{i}"]
-            if rid and cnt:
-                reagents.append((rid, cnt))
-        if not reagents:
-            continue
-        out = sp["effectItemType1"] if effect == EFFECT_CREATE_ITEM else 0
-        bp, die = sp["effectBasePoints1"] or 0, sp["effectDieSides1"] or 1
-        made_min, made_max = bp + 1, bp + max(die, 1)
-        y, gr = r["min_value"] or 0, r["max_value"] or 0
-        recipes[sp["entry"]] = {
-            "prof": skill, "name": sp["name"], "req": r["req_skill_value"] or 1,
-            "y": y, "gr": gr, "out": out, "mn": made_min, "mx": made_max,
-            "reag": reagents, "trainers": set(), "cost": None, "items": set(),
-            "auto": bool(r["learn_on_get_skill"]),
-        }
+        orange, y, _, gr = th
+        reag = [(r["itemID"], r["quantity"]) for r in rd.get("reagents", [])]
+        out = rd.get("output") or None
+        out_id = out["itemID"] if out else 0
+        qty = out["quantity"] if out else 1
+        fee = fe["TrainerFees"].get(sid)
+        scroll = fe["RecipeScrolls"].get(sid)
+        req = orange
+        if fee and fee[1]:
+            req = max(req, fee[1])
+        if scroll and scroll[1]:
+            req = max(req, scroll[1])
+        req = min(req, y) if y else req
+        trainers = []
+        setid = fe["RecipeTrainerSets"].get(sid)
+        if setid:
+            trainers = list(fe["TrainerSets"].get(setid, []))
+            used_npcs.update(trainers)
+        recipes[sid] = dict(prof=prof, name=names[sid], req=req, y=y, gr=gr, out=out_id, made=qty,
+                            reag=reag, fee=fee[0] if fee else None, trainers=trainers,
+                            items=[scroll[0]] if scroll else [], auto=sid in auto, new=sid > 100000)
 
-    # --- trainers ------------------------------------------------------------
-    tmpl_spells = defaultdict(list)
-    for r in t["npc_trainer_template"]:
-        if r["build_min"] <= LAST_BUILD <= r["build_max"]:
-            tmpl_spells[r["entry"]].append(r)
-    trainer_rows = defaultdict(list)
-    for r in t["npc_trainer"]:
-        if r["build_min"] <= LAST_BUILD <= r["build_max"]:
-            trainer_rows[r["entry"]].append(r)
-    for entry, ct in ctpl.items():
-        if ct.get("trainer_id"):
-            trainer_rows[entry].extend(tmpl_spells.get(ct["trainer_id"], []))
-    used_npcs = set()
-    for npc, rows in trainer_rows.items():
-        for r in rows:
-            sid = taught(r["spell"])
-            rec = recipes.get(sid)
-            if not rec:
-                continue
-            rec["trainers"].add(npc)
-            used_npcs.add(npc)
-            if r["reqskillvalue"]:
-                rec["req"] = max(rec["req"], r["reqskillvalue"])
-            if rec["cost"] is None or r["spellcost"] < rec["cost"]:
-                rec["cost"] = r["spellcost"]
+    # ---- recipe items and where they come from -----------------------------------
+    recipe_items = {}  # item -> (required skill, gold price or 0)
+    for sid, r in recipes.items():
+        for it in r["items"]:
+            price = fe["VendorPrices"].get(it) or (items.get(it, {}).get("buy_price") or 0)
+            recipe_items[it] = (fe["RecipeScrolls"][sid][1], int(price))
 
-    # --- recipe items ----------------------------------------------------------
-    recipe_items = {}
-    for it in items.values():
-        if it["class"] != 9:
-            continue
-        for i in range(1, 6):
-            sid = it.get(f"spellid_{i}")
-            if not sid or sid == 483:  # 483 = generic "Learning"
-                continue
-            sid = taught(sid)
-            if sid in recipes:
-                recipes[sid]["items"].add(it["entry"])
-                recipe_items[it["entry"]] = it["required_skill_rank"] or 0
-                recipes[sid]["req"] = max(recipes[sid]["req"], it["required_skill_rank"] or 0)
-                break
-
-    # --- vendors ---------------------------------------------------------------
     vtmpl = defaultdict(list)
     for r in t["npc_vendor_template"]:
         vtmpl[r["entry"]].append(r)
@@ -145,107 +140,131 @@ def main(path, out_path):
     for entry, ct in ctpl.items():
         if ct.get("vendor_id"):
             vendor_rows[entry].extend(vtmpl.get(ct["vendor_id"], []))
-
-    reagent_ids = {rid for rec in recipes.values() for rid, _ in rec["reag"]}
-    vendors_of = defaultdict(set)   # recipe item -> npcs (negative = limited stock)
-    vendor_price = {}               # reagent sold by vendors -> price per unit
+    vendors_of = defaultdict(set)
     for npc, rows in vendor_rows.items():
         for r in rows:
-            item = r["item"]
-            if item in recipe_items:
-                vendors_of[item].add(-npc if (r["maxcount"] or 0) > 0 else npc)
+            if r["item"] in recipe_items:
+                limited = (r["maxcount"] or 0) > 0 or npc in fe["LimitedStock"].get(r["item"], {})
+                vendors_of[r["item"]].add(-npc if limited else npc)
                 used_npcs.add(npc)
-            elif item in reagent_ids and item in items:
-                it = items[item]
-                unit = (it["buy_price"] or 0) / max(it["buy_count"] or 1, 1)
-                if unit > 0 and (r["maxcount"] or 0) == 0:
-                    vendor_price[item] = min(vendor_price.get(item, unit), unit)
 
-    # --- npc positions (first open-world spawn) -----------------------------
+    drops = {}
+    for it, lst in fe["ScrollDrops"].items():
+        if it in recipe_items:
+            drops[it] = [(n, c) for n, c in lst]
+            used_npcs.update(n for n, _ in lst)
+    world_drops = {it for it in fe["WorldDrops"] if it in recipe_items}
+    favor = set()
+    for sid, r in recipes.items():
+        for it in r["items"]:
+            if not vendors_of.get(it) and it not in drops and it not in world_drops and r["new"] \
+                    and r["prof"] in FAVOR_VENDORS:
+                favor.add(it)
+
+    # ---- npcs ------------------------------------------------------------------------
     spawns = {}
     for c in t["creature"]:
         if c["id"] in used_npcs and c["map"] in (0, 1) and c["id"] not in spawns:
             if (c.get("patch_min") or 0) <= LAST_PATCH <= (c.get("patch_max") or 10):
                 spawns[c["id"]] = (c["map"], round(c["position_x"], 1), round(c["position_y"], 1))
     npcs = {}
-    for npc in used_npcs:
-        ct = ctpl.get(npc)
-        if ct and npc in spawns:
-            npcs[npc] = (ct["name"], ct["subname"] or "", side(ct["faction"]), *spawns[npc])
-    for rec in recipes.values():
-        rec["trainers"] = {n for n in rec["trainers"] if n in npcs}
-    for item in list(vendors_of):
-        vendors_of[item] = {n for n in vendors_of[item] if abs(n) in npcs}
+    for n in used_npcs:
+        ct = ctpl.get(n)
+        if ct:
+            pos = spawns.get(n, (-1, 0, 0))
+            npcs[n] = (ct["name"], ct["subname"] or "", side(ct["faction"]), *pos)
 
-    # --- flight masters -------------------------------------------------------
-    taxis = []
-    for n in latest(t["taxi_nodes"], "id").values():
-        if n["map_id"] not in (0, 1):
+    # ---- profession rank training -----------------------------------------------------
+    ranks = {}
+    for sl, lst in fe["TrainerRanks"].items():
+        prof = SKILL_NAMES.get(sl)
+        if not prof:
             continue
-        a, h = n["mount_creature_id2"], n["mount_creature_id1"]
-        s = "N" if (a and h) else ("A" if a else ("H" if h else None))
-        if s:
-            taxis.append((n["map_id"], round(n["x"], 1), round(n["y"], 1), n["name"], s))
+        teachers = defaultdict(list)
+        for npc, caps in fe["ProfessionTrainers"].get(sl, []):
+            for cap in caps:
+                teachers[cap].append(npc)
+                used_npcs.add(npc)
+        ranks[prof] = [(cap, fee, req, lvl, teachers.get(cap, [])) for cap, fee, req, lvl in lst]
+    for n in used_npcs - set(npcs):
+        ct = ctpl.get(n)
+        if ct:
+            spawns_n = next(((c["map"], round(c["position_x"], 1), round(c["position_y"], 1))
+                             for c in t["creature"] if c["id"] == n and c["map"] in (0, 1)), (-1, 0, 0))
+            npcs[n] = (ct["name"], ct["subname"] or "", side(ct["faction"]), *spawns_n)
 
-    # --- names --------------------------------------------------------------------
-    name_ids = set(recipe_items) | reagent_ids | {r["out"] for r in recipes.values() if r["out"]}
-    names = {i: items[i]["name"] for i in name_ids if i in items}
+    taxis = []
+    for n in latest(t["taxi_nodes"], "id", "build", LAST_BUILD).values():
+        if n["map_id"] in (0, 1):
+            a, h = n["mount_creature_id2"], n["mount_creature_id1"]
+            s = "N" if (a and h) else ("A" if a else ("H" if h else None))
+            if s:
+                taxis.append((n["map_id"], round(n["x"], 1), round(n["y"], 1), n["name"], s))
 
-    # --- write ----------------------------------------------------------------------
-    L = ["-- Goblin Ledger built-in recipe database. Generated by tools/build_recipe_db.py.",
-         "-- Vanilla 1.12 data from the open-source vmangos world database. Forever-only recipes",
-         "-- are added at runtime when you open a profession window or visit a trainer.",
+    reagent_ids = {i for r in recipes.values() for i, _ in r["reag"]}
+    want_names = reagent_ids | set(recipe_items) | {r["out"] for r in recipes.values() if r["out"]}
+    item_names = {i: items[i]["name"] for i in want_names if i in items}
+    vendor_price = {i: p for i, p in fe["VendorPrices"].items() if i in reagent_ids}
+
+    # ---- write -------------------------------------------------------------------------
+    L = [f"-- Goblin Ledger recipe database for WoW Forever. Generated by tools/build_recipe_db.py.",
+         f"-- Recipes, colours, fees, recipe items: Forever client data ({build}) via SkillUp Forever (GPL-3.0).",
+         "-- NPCs, coordinates, vendors, flight masters: vmangos world database (GPL). See NOTICE.md.",
          "GoblinLedger_RecipeDB = {",
-         "  -- spellID = {prof, name, orange, yellow, grey, outputItem, madeMin, madeMax, 'id:n,id:n', trainCost, {trainers}, {recipeItems}, autoLearned}",
+         f"  build = {lua_str(build)},",
+         "  -- spellID = {prof, name, orange, yellow, grey, outputItem, made, 'id:n,...', trainFee, {trainers}, {recipeItems}, autoLearned, newInForever}",
          "  recipes = {"]
     for sid, r in sorted(recipes.items()):
-        reag = ",".join(f"{i}:{n}" for i, n in r["reag"])
-        L.append("    [%d]={%s,%s,%d,%d,%d,%d,%d,%d,%s,%s,{%s},{%s},%s}," % (
-            sid, lua_str(r["prof"]), lua_str(r["name"]), r["req"], r["y"], r["gr"], r["out"], r["mn"], r["mx"],
-            lua_str(reag), r["cost"] if r["cost"] is not None else "nil",
-            ",".join(map(str, sorted(r["trainers"]))), ",".join(map(str, sorted(r["items"]))),
-            "true" if r["auto"] else "false"))
+        L.append("    [%d]={%s,%s,%d,%d,%d,%d,%s,%s,%s,{%s},{%s},%s,%s}," % (
+            sid, lua_str(r["prof"]), lua_str(r["name"]), r["req"], r["y"], r["gr"], r["out"],
+            ("%g" % r["made"]), lua_str(",".join(f"{i}:{n}" for i, n in r["reag"])),
+            r["fee"] if r["fee"] is not None else "nil", ",".join(map(str, r["trainers"])),
+            ",".join(map(str, r["items"])), "true" if r["auto"] else "false", "true" if r["new"] else "false"))
     L.append("  },")
-    L.append("  -- recipe item = {requiredSkill, vendorPrice}")
-    L.append("  recipeItems = {")
-    for i, req in sorted(recipe_items.items()):
-        L.append(f"    [{i}]={{{req},{items[i]['buy_price'] or 0}}},")
+    L.append("  recipeItems = {  -- item = {requiredSkill, vendorPrice}")
+    L += [f"    [{i}]={{{req},{p}}}," for i, (req, p) in sorted(recipe_items.items())]
     L.append("  },")
-    L.append("  -- recipe item = {vendor npcs}; negative = limited stock")
-    L.append("  vendorsOf = {")
-    for i, ns in sorted(vendors_of.items()):
-        if ns:
-            L.append("    [%d]={%s}," % (i, ",".join(map(str, sorted(ns)))))
+    L.append("  vendorsOf = {  -- recipe item = {npcs}; negative = limited stock")
+    L += ["    [%d]={%s}," % (i, ",".join(map(str, sorted(ns)))) for i, ns in sorted(vendors_of.items()) if ns]
     L.append("  },")
-    L.append("  -- reagent = vendor price per unit (copper)")
+    L.append("  drops = {  -- recipe item = {{npc, chance%}}")
+    L += ["    [%d]={%s}," % (i, ",".join("{%d,%g}" % x for x in lst)) for i, lst in sorted(drops.items())]
+    L.append("  },")
+    L.append("  worldDrops = {" + ",".join(f"[{i}]=true" for i in sorted(world_drops)) + "},")
+    L.append("  favor = {" + ",".join(f"[{i}]=true" for i in sorted(favor)) + "},")
+    L.append("  favorVendors = {")
+    for prof, (a, h) in FAVOR_VENDORS.items():
+        L.append(f"    [{lua_str(prof)}]={{A={lua_str(a)},H={lua_str(h)}}},")
+    L.append("  },")
+    L.append(f"  favorPlaces = {{A={lua_str(FAVOR_PLACES[0])},H={lua_str(FAVOR_PLACES[1])}}},")
+    L.append("  ranks = {  -- prof = {{cap, fee, requiredSkill, level, {trainers}}}")
+    for prof, lst in sorted(ranks.items()):
+        L.append("    [%s]={%s}," % (lua_str(prof), ",".join(
+            "{%d,%d,%d,%d,{%s}}" % (c, f, r, lv, ",".join(map(str, ts))) for c, f, r, lv, ts in lst)))
+    L.append("  },")
     L.append("  vendorPrice = {")
-    for i, p in sorted(vendor_price.items()):
-        L.append(f"    [{i}]={p:g},")
+    L += [f"    [{i}]={p:g}," for i, p in sorted(vendor_price.items())]
     L.append("  },")
-    L.append("  -- npc = {name, title, side A/H/N, continent 0=EK 1=Kalimdor, worldX, worldY}")
-    L.append("  npcs = {")
-    for n, v in sorted(npcs.items()):
-        L.append("    [%d]={%s,%s,%s,%d,%s,%s}," % (n, lua_str(v[0]), lua_str(v[1]), lua_str(v[2]), v[3], v[4], v[5]))
+    L.append("  npcs = {  -- npc = {name, title, side, continent (0 EK, 1 Kalimdor, -1 unknown), worldX, worldY}")
+    L += ["    [%d]={%s,%s,%s,%d,%s,%s}," % (n, lua_str(v[0]), lua_str(v[1]), lua_str(v[2]), v[3], v[4], v[5])
+          for n, v in sorted(npcs.items())]
     L.append("  },")
-    L.append("  -- flight masters: {continent, worldX, worldY, name, side}")
     L.append("  taxi = {")
-    for v in taxis:
-        L.append("    {%d,%s,%s,%s,%s}," % (v[0], v[1], v[2], lua_str(v[3]), lua_str(v[4])))
+    L += ["    {%d,%s,%s,%s,%s}," % (v[0], v[1], v[2], lua_str(v[3]), lua_str(v[4])) for v in taxis]
     L.append("  },")
     L.append("  names = {")
-    for i, n in sorted(names.items()):
-        L.append(f"    [{i}]={lua_str(n)},")
+    L += [f"    [{i}]={lua_str(n)}," for i, n in sorted(item_names.items())]
     L.append("  },")
     L.append("}")
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write("\n".join(L) + "\n")
-    print(f"recipes {len(recipes)}, recipe items {len(recipe_items)}, vendors-of {len(vendors_of)}, "
-          f"npcs {len(npcs)}, taxi {len(taxis)}, names {len(names)} -> {out_path} "
-          f"({os.path.getsize(out_path) // 1024} KB)")
-    return recipes
+    new = sum(1 for r in recipes.values() if r["new"])
+    print(f"{build}: recipes {len(recipes)} ({new} new in Forever), recipe items {len(recipe_items)}, "
+          f"vendor-sold {len(vendors_of)}, drops {len(drops)}, world drops {len(world_drops)}, "
+          f"favor {len(favor)}, npcs {len(npcs)}, ranks {len(ranks)} -> {os.path.getsize(out_path) // 1024} KB")
 
 
 if __name__ == "__main__":
     here = os.path.dirname(os.path.abspath(__file__))
-    main(sys.argv[1], os.path.join(here, "..", "GoblinLedger", "DB", "RecipeDB.lua"))
+    main(sys.argv[1], sys.argv[2], os.path.join(here, "..", "GoblinLedger", "DB", "RecipeDB.lua"))

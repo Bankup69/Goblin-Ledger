@@ -117,11 +117,33 @@ function S:Options(r)
       end
     end
 
-    -- 5. Drop / quest only.
-    if not ah and not npc then
+    -- 5. Drops, and Forever-only recipes whose source isn't in any database.
+    local R = GL.Recipes
+    local drops = R:Drops(itemID)
+    if drops then
+      local parts = {}
+      for i, d in ipairs(drops) do
+        if i > 2 then break end
+        local npc = R:NPC(d[1])
+        parts[#parts + 1] = string.format("%s (%s%%)", npc and npc.name or ("NPC " .. d[1]), d[2])
+      end
+      opts[#opts + 1] = { kind = "drop", cost = math.huge, itemID = itemID,
+        text = "Drops from " .. table.concat(parts, ", ") .. " - farm it or watch the AH" }
+    elseif R:WorldDrop(itemID) then
+      opts[#opts + 1] = { kind = "drop", cost = math.huge, itemID = itemID,
+        text = "Random world drop - watch the AH" }
+    elseif R:NewSource(itemID) and not npc and not GL.db.vendorRecipes[itemID] then
+      local vendor, place = R:FavorVendor(r.prof)
+      local text = "New in Forever. Likely the Merchant's Favor vendor"
+      if vendor then text = text .. " " .. vendor .. " (" .. place .. ")" end
+      text = text .. ", or a Forever reputation vendor or drop. Costs Merchant's Favor, not gold."
+      local cost = GL.db.settings.useFavor and T:TimeCost() or math.huge
+      opts[#opts + 1] = { kind = "favor", cost = cost, price = 0, itemID = itemID, text = text }
+    end
+    if not ah and #opts == 0 then
       local usual = rec and rec.historical > 0 and (" (usually " .. GL:Money(rec.historical) .. ")") or ""
-      opts[#opts + 1] = { kind = "drop", price = nil, cost = math.huge, itemID = itemID,
-        text = "Drop or quest reward - none on the AH right now" .. usual }
+      opts[#opts + 1] = { kind = "drop", cost = math.huge, itemID = itemID,
+        text = "Not on the AH right now" .. usual }
     end
   end
   table.sort(opts, function(a, b) return (a.cost or math.huge) < (b.cost or math.huge) end)

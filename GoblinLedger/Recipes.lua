@@ -30,9 +30,9 @@ function R:Load()
   for spell, v in pairs(DB().recipes or {}) do
     add({
       spell = spell, prof = v[1], name = v[2], req = v[3], y = v[4], gr = v[5],
-      output = v[6] ~= 0 and v[6] or nil, made = (v[7] + v[8]) / 2, isEnchant = v[6] == 0,
-      reagentText = v[9], trainCost = v[10], trainers = v[11], items = v[12], auto = v[13],
-      fromDB = true,
+      output = v[6] ~= 0 and v[6] or nil, made = v[7] or 1, isEnchant = v[6] == 0,
+      reagentText = v[8], trainCost = v[9], trainers = v[10], items = v[11], auto = v[12],
+      new = v[13], fromDB = true,
     })
   end
   -- Overlay what the addon has seen in game: colour observations, and Forever-only recipes.
@@ -53,6 +53,16 @@ end
 -- Reagents are parsed on first use (names need the price data loaded first).
 function R:Reagents(r)
   if not r.reagents and r.reagentText then r.reagents = parseReagents(r.reagentText) end
+  if r.reagents and r.needNames ~= false then
+    local missing = false
+    for _, rg in ipairs(r.reagents) do
+      if rg.id and (not rg.name or rg.name:find("^item:")) then
+        rg.name = GL.Prices:Name(rg.id)
+        if rg.name:find("^item:") then missing = true end
+      end
+    end
+    r.needNames = missing
+  end
   if (not r.reagents or #r.reagents == 0) and r.saved and r.saved.reagents then r.reagents = r.saved.reagents end
   return r.reagents
 end
@@ -82,6 +92,16 @@ function R:RecipeItemInfo(itemID)
 end
 
 function R:VendorsOf(itemID) return (DB().vendorsOf or {})[itemID] end
+function R:Drops(itemID) return (DB().drops or {})[itemID] end
+function R:WorldDrop(itemID) return (DB().worldDrops or {})[itemID] end
+function R:NewSource(itemID) return (DB().favor or {})[itemID] end
+function R:FavorVendor(prof)
+  local v = (DB().favorVendors or {})[prof]
+  local side = UnitFactionGroup("player") == "Horde" and "H" or "A"
+  if v then return v[side], (DB().favorPlaces or {})[side] end
+end
+function R:Ranks(prof) return (DB().ranks or {})[prof] or {} end
+function R:Build() return DB().build or "?" end
 function R:NPC(id)
   local v = (DB().npcs or {})[id]
   if v then return { id = id, name = v[1], title = v[2], side = v[3], continent = v[4], x = v[5], y = v[6] } end
@@ -120,8 +140,33 @@ function R:OwnedRecipeItem(r)
   end
 end
 
+-- Forever's new items aren't in the database's name list; ask the game client for them.
+function R:PreloadNames()
+  local c = GL:Char()
+  local request = (C_Item and C_Item.RequestLoadItemDataByID) or function(id) GL.Compat.ItemInfo(id) end
+  local n = 0
+  for prof in pairs(c.profs or {}) do
+    for _, r in ipairs(self:ForProf(prof)) do
+      for id in (r.reagentText or ""):gmatch("(%d+):") do
+        id = tonumber(id)
+        if not GL.Compat.ItemInfo(id) then pcall(request, id) n = n + 1 end
+      end
+      if r.output and not GL.Compat.ItemInfo(r.output) then pcall(request, r.output) n = n + 1 end
+    end
+  end
+  return n
+end
+
+GL:On("GET_ITEM_INFO_RECEIVED", function()
+  GL:Debounce("iteminfo", 1.5, function()
+    if GL.Prices.ResetNames then GL.Prices:ResetNames() end
+    GL.UI:RefreshCurrent()
+  end)
+end)
+
 GL:On("PLAYER_LOGIN", function()
   R:Load()
+  GL:Debounce("preload", 3, function() R:PreloadNames() end)
   GL:Debounce("detectKnown", 2, function() R:DetectKnown() end)
 end)
 GL:On("LEARNED_SPELL_IN_TAB", function() GL:Debounce("detectKnown", 1, function() R:DetectKnown() end) end)

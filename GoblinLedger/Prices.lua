@@ -98,7 +98,9 @@ function Prices:Name(id)
   if not id then return "?" end
   local n = (data().names or {})[id] or (_G.GoblinLedger_RecipeDB and GoblinLedger_RecipeDB.names[id])
   if n then return n end
-  return (GL.Compat.ItemInfo(id)) or ("item:" .. id)
+  local live = GL.Compat.ItemInfo(id)
+  if live then self:RememberName(live, id) return live end
+  return "item:" .. id
 end
 
 local function buildNameIndex()
@@ -162,6 +164,10 @@ function Prices:Heat(id)
     sales[b] = tonumber(s)
   end
   return price, sales
+end
+
+function Prices:ResetNames()
+  nameIndex = nil
 end
 
 function Prices:Reset()

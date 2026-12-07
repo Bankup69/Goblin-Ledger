@@ -114,6 +114,7 @@ local function rideSpeed() return (UnitLevel("player") or 1) >= 40 and 10.5 or 7
 
 -- Returns minutes (number or nil if unknown) and a short "how to get there".
 function T:Route(npc)
+  if not npc.continent or npc.continent < 0 then return nil, "location not in the database" end
   local cont, px, py = self:PlayerWorld()
   if not cont then return nil, "travel time unknown here" end
   local speed = rideSpeed()

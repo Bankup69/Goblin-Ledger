@@ -169,6 +169,25 @@ function Planner:Plan(charKey, prof, target)
   buildMakeMap(charKey)
   local cands = self:Candidates(charKey, prof)
   if #cands == 0 then return { error = "No recipes found for " .. prof .. "." } end
+
+  -- Rank training (Journeyman, Expert, Artisan) needed to get past the current cap.
+  local RANK_NAME = { [150] = "Journeyman", [225] = "Expert", [300] = "Artisan", [375] = "Master" }
+  local rankUps = {}
+  local cap = pr.max or 75
+  for _, rk in ipairs(R:Ranks(prof)) do
+    local rcap, fee, rreq, lvl, trainers = rk[1], rk[2], rk[3], rk[4], rk[5]
+    if rcap > cap and cap < to then
+      local at = math.max(from, math.min(rreq, cap))
+      local npc, minutes, how = GL.Travel:Nearest(trainers)
+      local where = npc and (npc.name .. " - " .. GL.Travel:WhereText(npc) .. (minutes and string.format(", ~%d min (%s)", minutes, how) or "")) or "any " .. prof .. " trainer"
+      local level = UnitLevel("player") or 0
+      local warn = (lvl and lvl > 0 and charKey == GL.charKey and level < lvl) and string.format(" |cffff4040(needs level %d)|r", lvl) or ""
+      rankUps[at] = { name = (RANK_NAME[rcap] or "Next rank") .. " " .. prof, fee = fee, cap = rcap,
+        text = string.format("Train %s %s (cap %d) at skill %d: %s%s", RANK_NAME[rcap] or "next rank", GL:Money(fee), rcap, rreq, where, warn),
+        npc = npc }
+      cap = rcap
+    end
+  end
   local stockBase = s.ownedMatsFree and ownedStock() or nil
 
   -- Pick recipes: try everything learnable, then drop any whose savings over the
@@ -205,6 +224,13 @@ function Planner:Plan(charKey, prof, target)
     if not p then break end
     k = k + 1
     local learnNow = 0
+    if rankUps[rank] then
+      local ru = rankUps[rank]
+      learnNow = learnNow + ru.fee
+      learn["rank" .. ru.cap] = { r = { name = ru.name }, verdict = GL.COLORS.green .. "Train it|r - " .. ru.text,
+        opts = { { kind = "trainer", cost = ru.fee, price = ru.fee, text = ru.text, npc = ru.npc } },
+        cost = ru.fee, price = ru.fee, at = rank, isRank = true }
+    end
     if last and last.key == p.cd.key then
       last.to = rank + 1
       last.crafts = last.crafts + 1 / p.chance

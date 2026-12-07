@@ -30,3 +30,19 @@ Built-in recipe database - nothing to "learn" first.
   and raw mats on alts are subtracted.
 - Recipe item tooltips show which of your characters already know it.
 - Fix: crafts that resell can no longer make low-odds grinds look free.
+
+## 0.3.0 - 2026-12-07
+Forever's own recipe data - no more vanilla-only database.
+- RecipeDB rebuilt from WoW Forever client data (build 1.60.1.71309, Dec 6 2026): 2,368 recipes,
+  1,152 of them new in Forever, with Forever's skill-up colours. Forever moved many classic recipes
+  too (Woolen Bag is yellow 75 / grey 110 in Forever vs 105 / 140 in Classic), so these numbers now
+  replace the vanilla ones everywhere.
+- 1,743 recipe items with Forever vendor prices; drop sources with NPC and drop chance; world drops.
+- Forever-only recipes with no known source point at that profession's Merchant's Favor vendor
+  (Alliance: Three Corners, Redridge) with an honest "or reputation vendor/drop" note.
+  New setting: "Plan with Merchant's Favor recipes".
+- Rank training in plans: goals past your cap add "Train Expert Tailoring (45s) at 125" with the
+  nearest trainer, fee counted in cost and gold forecast, and a warning if your level is too low.
+- Names for Forever-only items are fetched from the game client and remembered.
+- tools/build_recipe_db.py now merges the Forever data (read as plain data by tools/luadata.py,
+  never executed) with vmangos NPC coordinates.
