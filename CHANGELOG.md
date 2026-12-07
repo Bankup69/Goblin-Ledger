@@ -154,3 +154,15 @@ The interactive setup still defaulted to a single guessed house; only autosetup 
   silently. Horde houses stay out of the default; "all" still includes them.
 - house_choice_is_a_guess is set whenever names are duplicated, not only unattended,
   so the addon's "Automatic" price source stays pinned to one house in that case too.
+
+## 0.4.4 - 2026-12-07
+Two sync windows fought over the database: "OperationalError('database is locked')".
+The installer starts a sync when setup finishes, and the Desktop and Startup shortcuts
+can each start another.
+- cmd_run takes a single-instance lock before doing anything. A second copy prints that
+  one is already running and exits instead of competing. The lock is held by the OS on
+  an open file handle, so a crashed process never leaves a stale lock behind.
+- SQLite now opens with a 60s busy timeout and journal_mode=WAL, so brief overlap
+  (an export while a fetch is writing) waits instead of erroring.
+Tested: a second process launched against a running one exits with the message, and a
+third started after the first died acquires the lock normally.

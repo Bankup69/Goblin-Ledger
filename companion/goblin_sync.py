@@ -170,7 +170,12 @@ CREATE TABLE IF NOT EXISTS items (item_id INTEGER PRIMARY KEY, name TEXT, class 
 
 
 def db_connect(path: str = DB_PATH) -> sqlite3.Connection:
-    con = sqlite3.connect(path)
+    con = sqlite3.connect(path, timeout=60)
+    try:
+        con.execute("PRAGMA journal_mode=WAL")   # readers don't block the writer
+        con.execute("PRAGMA busy_timeout=60000")
+    except sqlite3.DatabaseError:
+        pass
     # Databases written before 0.4.0 have no house column, and their rows can't be
     # attributed to one house now. Item names/vendor prices are house-independent, so keep those.
     cols = [r[1] for r in con.execute("PRAGMA table_info(market)")]
@@ -792,6 +797,26 @@ def cmd_setup(cfg: dict) -> None:
     print("\nDone. Start the hourly sync with start_sync.bat (or: python goblin_sync.py run).")
 
 
+def single_instance_lock(path: str = None):
+    """Return an open locked file, or None if another sync already holds it."""
+    path = path or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "goblin_sync.lock")
+    try:
+        f = open(path, "w")
+    except OSError:
+        return True          # can't make a lock file; don't block the user over it
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
 def cmd_probe(cfg: dict) -> None:
     """Print what Blizzard actually returns for rulesets and auction houses.
 
@@ -826,6 +851,12 @@ def cmd_probe(cfg: dict) -> None:
 
 
 def cmd_run(cfg: dict) -> None:
+    lock = single_instance_lock()
+    if lock is None:
+        print("Goblin Ledger sync is already running in another window.")
+        print("Nothing to do here - close this one and use the window that's already open.")
+        print("(Two copies would fight over the price database.)")
+        return
     api, con = Api(cfg), db_connect()
     every = max(5, int(cfg.get("check_every_minutes", 15))) * 60
     print(stamp(), f"Goblin Ledger sync running for {cfg.get('market_label')}. Ctrl+C to stop.")
