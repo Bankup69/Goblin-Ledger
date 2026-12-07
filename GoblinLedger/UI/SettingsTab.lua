@@ -8,6 +8,7 @@ UI:AddTab("settings", "Settings", function(p)
   local widgets = {}
   local function add(w) widgets[#widgets + 1] = w return w end
   local function changed()
+    if GL.Prices and GL.Prices.Reset then GL.Prices:Reset() end
     GL:Fire("SETTINGS")
   end
 
@@ -56,6 +57,14 @@ UI:AddTab("settings", "Settings", function(p)
     "On: profit is worked out only for recipes the character you're logged into knows.\nOff: includes every recipe from all your characters.")
   c1:Check("hideUnprofitable", "Hide crafts that lose money")
   c1:Slider("minSold", "Hide items selling fewer than", 0, 50, 1, function(v) return v .. " a day" end)
+  -- Which auction house the prices come from. Built from whatever the sync app tracks.
+  c1:Cycle("priceHouse", "Price from", function()
+    local list = { { value = 0, text = "Cheapest of mine" } }
+    for _, h in ipairs(GL.Prices:Houses()) do
+      list[#list + 1] = { value = h.id, text = (h.name or "House"):gsub(" Auction House", "") }
+    end
+    return list
+  end)
   c1:Cycle("buySource", "Buy price", {
     { value = "market", text = "Market" }, { value = "minbuyout", text = "Lowest listed" },
     { value = "historical", text = "14-day normal" } })
@@ -68,6 +77,7 @@ UI:AddTab("settings", "Settings", function(p)
     "Whenever you search the auction house, the lowest price you see beats the hourly data for a while.")
   c1:Slider("liveMaxAge", "Live prices count for", 5, 120, 5, function(v) return v .. " min" end)
   c1:Note("Market = average of the cheapest quarter of listings, refreshed every hour by the sync app.")
+  c1:Note("Price from: 'Cheapest of mine' compares every house the sync app tracks and uses the\ncheapest. Pick a single house to price against that one only.")
 
   -- Column 2: level up planner ------------------------------------------------
   local c2 = column(264, "Level Up Planner")

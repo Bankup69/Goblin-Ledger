@@ -47,7 +47,9 @@ DEFAULT_CONFIG = {
     "static_namespace": "",
     "ruleset_id": None,           # WoW Forever: rulesets replace realms
     "connected_realm_id": None,   # older Classic-style API, fallback only
-    "auction_house_id": None,
+    "auction_house_id": None,     # primary house (back-compat / default view)
+    "auction_house_ids": [],      # every house tracked, e.g. Alliance + Blackwater
+    "house_labels": {},           # {"111": "Alliance Auction House"}
     "market_label": "",
     "addon_data_dir": "",         # ..._forever_/Interface/AddOns/GoblinLedger_Data
     "history_days": 28,
@@ -153,13 +155,14 @@ class Api:
 # Storage
 # --------------------------------------------------------------------------
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS snapshots (ts INTEGER PRIMARY KEY, last_modified TEXT, auctions INTEGER);
-CREATE TABLE IF NOT EXISTS market (item_id INTEGER, ts INTEGER, market INTEGER, min_unit INTEGER,
-                                   qty INTEGER, PRIMARY KEY (item_id, ts));
-CREATE TABLE IF NOT EXISTS live (auction_id INTEGER PRIMARY KEY, item_id INTEGER, unit INTEGER,
-                                 qty INTEGER, time_left TEXT);
-CREATE TABLE IF NOT EXISTS sold (item_id INTEGER, ts INTEGER, qty INTEGER, unit INTEGER);
-CREATE INDEX IF NOT EXISTS sold_item ON sold (item_id, ts);
+CREATE TABLE IF NOT EXISTS snapshots (house INTEGER, ts INTEGER, last_modified TEXT,
+                                      auctions INTEGER, PRIMARY KEY (house, ts));
+CREATE TABLE IF NOT EXISTS market (house INTEGER, item_id INTEGER, ts INTEGER, market INTEGER,
+                                   min_unit INTEGER, qty INTEGER, PRIMARY KEY (house, item_id, ts));
+CREATE TABLE IF NOT EXISTS live (house INTEGER, auction_id INTEGER, item_id INTEGER, unit INTEGER,
+                                 qty INTEGER, time_left TEXT, PRIMARY KEY (house, auction_id));
+CREATE TABLE IF NOT EXISTS sold (house INTEGER, item_id INTEGER, ts INTEGER, qty INTEGER, unit INTEGER);
+CREATE INDEX IF NOT EXISTS sold_item ON sold (house, item_id, ts);
 CREATE TABLE IF NOT EXISTS items (item_id INTEGER PRIMARY KEY, name TEXT, class TEXT, subclass TEXT,
                                   sell_price INTEGER, req_skill TEXT, req_level INTEGER, fetched INTEGER);
 """
@@ -167,8 +170,31 @@ CREATE TABLE IF NOT EXISTS items (item_id INTEGER PRIMARY KEY, name TEXT, class 
 
 def db_connect(path: str = DB_PATH) -> sqlite3.Connection:
     con = sqlite3.connect(path)
+    # Databases written before 0.4.0 have no house column, and their rows can't be
+    # attributed to one house now. Item names/vendor prices are house-independent, so keep those.
+    cols = [r[1] for r in con.execute("PRAGMA table_info(market)")]
+    if cols and "house" not in cols:
+        print("Upgrading the price database for multiple auction houses "
+              "(previous price history is dropped; item names are kept).")
+        for t in ("market", "live", "sold", "snapshots"):
+            con.execute(f"DROP TABLE IF EXISTS {t}")
+        con.execute("DROP INDEX IF EXISTS sold_item")
+        con.commit()
     con.executescript(SCHEMA)
     return con
+
+
+def cfg_houses(cfg: dict) -> list[int]:
+    """Every auction house we track, primary first."""
+    ids = [int(h) for h in (cfg.get("auction_house_ids") or []) if h is not None]
+    primary = cfg.get("auction_house_id")
+    if primary is not None and int(primary) not in ids:
+        ids.insert(0, int(primary))
+    return ids
+
+
+def house_label(cfg: dict, house: int) -> str:
+    return (cfg.get("house_labels") or {}).get(str(house)) or f"House {house}"
 
 
 def unit_price(a: dict) -> int | None:
@@ -195,8 +221,9 @@ def market_value(listings: list[tuple[int, int]]) -> int:
     return int(value / max(got, 1))
 
 
-def ingest(con: sqlite3.Connection, ts: int, auctions: list[dict], last_modified: str = "") -> dict:
-    """Store one auction house snapshot. Returns small stats dict."""
+def ingest(con: sqlite3.Connection, house: int, ts: int, auctions: list[dict],
+           last_modified: str = "") -> dict:
+    """Store one snapshot of one auction house. Returns small stats dict."""
     by_item: dict[int, list[tuple[int, int]]] = defaultdict(list)
     current: dict[int, tuple] = {}
     for a in auctions:
@@ -213,28 +240,32 @@ def ingest(con: sqlite3.Connection, ts: int, auctions: list[dict], last_modified
     for item_id, listings in by_item.items():
         m = market_value(listings)
         markets[item_id] = m
-        rows.append((item_id, ts, m, min(u for u, _ in listings), sum(q for _, q in listings)))
-    con.executemany("INSERT OR REPLACE INTO market VALUES (?,?,?,?,?)", rows)
+        rows.append((house, item_id, ts, m, min(u for u, _ in listings), sum(q for _, q in listings)))
+    con.executemany("INSERT OR REPLACE INTO market VALUES (?,?,?,?,?,?)", rows)
 
     # Sales estimate: listings that vanished early and were priced near market.
-    prev_ts = con.execute("SELECT MAX(ts) FROM snapshots WHERE ts < ?", (ts,)).fetchone()[0]
+    prev_ts = con.execute("SELECT MAX(ts) FROM snapshots WHERE house=? AND ts < ?",
+                          (house, ts)).fetchone()[0]
     sold_rows = []
     if prev_ts is not None:
-        prev_market = dict(con.execute("SELECT item_id, market FROM market WHERE ts=?", (prev_ts,)))
-        for auction_id, item_id, unit, qty, time_left in con.execute("SELECT * FROM live"):
+        prev_market = dict(con.execute("SELECT item_id, market FROM market WHERE house=? AND ts=?",
+                                       (house, prev_ts)))
+        for auction_id, item_id, unit, qty, time_left in con.execute(
+                "SELECT auction_id, item_id, unit, qty, time_left FROM live WHERE house=?", (house,)):
             if auction_id in current:
                 continue
             if time_left == "SHORT":
                 continue  # probably expired, not bought
             pm = prev_market.get(item_id)
             if pm and unit <= pm * SOLD_PRICE_CEILING:
-                sold_rows.append((item_id, prev_ts, qty, unit))
-    con.executemany("INSERT INTO sold VALUES (?,?,?,?)", sold_rows)
+                sold_rows.append((house, item_id, prev_ts, qty, unit))
+    con.executemany("INSERT INTO sold VALUES (?,?,?,?,?)", sold_rows)
 
-    con.execute("DELETE FROM live")
-    con.executemany("INSERT INTO live VALUES (?,?,?,?,?)",
-                    [(k, *v) for k, v in current.items()])
-    con.execute("INSERT OR REPLACE INTO snapshots VALUES (?,?,?)", (ts, last_modified, len(auctions)))
+    con.execute("DELETE FROM live WHERE house=?", (house,))
+    con.executemany("INSERT INTO live VALUES (?,?,?,?,?,?)",
+                    [(house, k, *v) for k, v in current.items()])
+    con.execute("INSERT OR REPLACE INTO snapshots VALUES (?,?,?,?)",
+                (house, ts, last_modified, len(auctions)))
     con.commit()
     return {"items": len(rows), "auctions": len(auctions), "sold_listings": len(sold_rows)}
 
@@ -260,19 +291,21 @@ def digit(ratio: float) -> str:
     return str(int(round(min(9, max(0, x)))))
 
 
-def analyse(con: sqlite3.Connection, now: int | None = None) -> dict:
+def analyse(con: sqlite3.Connection, house: int, now: int | None = None) -> dict:
     now = now or int(time.time())
     out = {}
     series: dict[int, list[tuple[int, int, int, int]]] = defaultdict(list)
     for item_id, ts, m, mn, q in con.execute(
-            "SELECT item_id, ts, market, min_unit, qty FROM market ORDER BY item_id, ts"):
+            "SELECT item_id, ts, market, min_unit, qty FROM market WHERE house=? "
+            "ORDER BY item_id, ts", (house,)):
         series[item_id].append((ts, m, mn, q))
 
     sold_by_item: dict[int, list[tuple[int, int]]] = defaultdict(list)
-    for item_id, ts, qty in con.execute("SELECT item_id, ts, qty FROM sold"):
+    for item_id, ts, qty in con.execute("SELECT item_id, ts, qty FROM sold WHERE house=?", (house,)):
         sold_by_item[item_id].append((ts, qty))
 
-    snap_ts = [r[0] for r in con.execute("SELECT ts FROM snapshots ORDER BY ts")]
+    snap_ts = [r[0] for r in con.execute(
+        "SELECT ts FROM snapshots WHERE house=? ORDER BY ts", (house,))]
     latest = snap_ts[-1] if snap_ts else None
     span_days = max(1.0, (snap_ts[-1] - snap_ts[0]) / 86400) if len(snap_ts) > 1 else 1.0
     # How many snapshots fell in each hour-of-week bucket (for per-bucket sales averages).
@@ -391,25 +424,51 @@ def export_lua(con: sqlite3.Connection, cfg: dict, out_dir: str | None = None) -
     if not out_dir:
         raise SystemExit("addon_data_dir isn't set. Run: python goblin_sync.py setup")
     os.makedirs(out_dir, exist_ok=True)
-    result = analyse(con)
+
+    houses = cfg_houses(cfg)
+    results = {h: analyse(con, h) for h in houses}
+    primary = houses[0] if houses else None
+    pres = results.get(primary, {"items": {}, "first": 0, "latest": 0, "snapshots": 0})
+
     lines = [
         "-- Generated by goblin_sync.py. Do not edit; it is rewritten every hour.",
         "GoblinLedger_Data = {",
         "  meta = {",
         f"    generated = {int(time.time())},",
-        f"    first = {result['first']},",
-        f"    latest = {result['latest']},",
-        f"    snapshots = {result['snapshots']},",
+        f"    first = {pres['first']},",
+        f"    latest = {pres['latest']},",
+        f"    snapshots = {pres['snapshots']},",
         f"    market = {lua_str(cfg.get('market_label') or '')},",
         f"    heatLow = {HEAT_LOW}, heatHigh = {HEAT_HIGH},",
+        f"    primaryHouse = {primary if primary is not None else 0},",
+        "    houses = {",
+    ]
+    for h in houses:
+        r = results[h]
+        lines.append(f'      {{ id = {h}, name = {lua_str(house_label(cfg, h))}, '
+                     f'snapshots = {r["snapshots"]}, first = {r["first"]}, latest = {r["latest"]} }},')
+    lines += [
+        "    },",
         "  },",
         "  -- itemID = 'market,minBuyout,historical,qty,soldPerDay,swing%,cheapHour,priceyHour,priceHeat,salesHeat'",
-        "  items = {",
+        "  itemsByHouse = {",
     ]
-    for item_id, v in sorted(result["items"].items()):
+    for h in houses:
+        lines.append(f"    [{h}] = {{")
+        for item_id, v in sorted(results[h]["items"].items()):
+            rec = ",".join(str(v[k]) for k in ("m", "mb", "h", "q", "s", "sw", "bh", "sh", "hp", "hs"))
+            lines.append(f'      [{item_id}]="{rec}",')
+        lines.append("    },")
+    lines.append("  },")
+
+    # Back-compat: `items` stays the primary house, so anything reading the old shape still works.
+    lines.append("  items = {")
+    for item_id, v in sorted(pres["items"].items()):
         rec = ",".join(str(v[k]) for k in ("m", "mb", "h", "q", "s", "sw", "bh", "sh", "hp", "hs"))
         lines.append(f'    [{item_id}]="{rec}",')
     lines.append("  },")
+
+    # Item names, recipe tags and vendor prices are the same in every house.
     lines.append("  names = {")
     for item_id, name in con.execute("SELECT item_id, name FROM items WHERE name IS NOT NULL ORDER BY item_id"):
         lines.append(f"    [{item_id}]={lua_str(name)},")
@@ -424,6 +483,7 @@ def export_lua(con: sqlite3.Connection, cfg: dict, out_dir: str | None = None) -
         lines.append(f"    [{item_id}]={sp},")
     lines.append("  },")
     lines.append("}")
+
     path = os.path.join(out_dir, "Data.lua")
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -436,40 +496,58 @@ def export_lua(con: sqlite3.Connection, cfg: dict, out_dir: str | None = None) -
 # Commands
 # --------------------------------------------------------------------------
 def fetch_once(cfg: dict, api: Api, con: sqlite3.Connection, verbose: bool = True) -> bool:
-    if not (cfg.get("dynamic_namespace") and cfg.get("auction_house_id")
+    houses = cfg_houses(cfg)
+    if not (cfg.get("dynamic_namespace") and houses
             and (cfg.get("ruleset_id") or cfg.get("connected_realm_id"))):
         raise SystemExit("Market not chosen yet. Run: python goblin_sync.py setup")
-    last = con.execute("SELECT last_modified FROM snapshots ORDER BY ts DESC LIMIT 1").fetchone()
-    if cfg.get("ruleset_id"):
-        path = f'/data/wow/ruleset/{cfg["ruleset_id"]}/auctions/{cfg["auction_house_id"]}'
-    else:
-        path = f'/data/wow/connected-realm/{cfg["connected_realm_id"]}/auctions/{cfg["auction_house_id"]}'
-    data, headers = api.get(path, cfg["dynamic_namespace"], if_modified_since=last[0] if last else None)
-    if data and cfg.get("ruleset_id"):
-        # Forever keeps commodities (stackable mats) per house, in a separate list
-        com, _ = api.get(path + "/commodities", cfg["dynamic_namespace"])
-        if com and com.get("auctions"):
-            data["auctions"] = (data.get("auctions") or []) + com["auctions"]
-    if not data:
+
+    got_any = False
+    totals = {"auctions": 0, "items": 0, "sold_listings": 0}
+    for house in houses:
+        label = house_label(cfg, house)
+        last = con.execute("SELECT last_modified FROM snapshots WHERE house=? "
+                           "ORDER BY ts DESC LIMIT 1", (house,)).fetchone()
+        if cfg.get("ruleset_id"):
+            path = f'/data/wow/ruleset/{cfg["ruleset_id"]}/auctions/{house}'
+        else:
+            path = f'/data/wow/connected-realm/{cfg["connected_realm_id"]}/auctions/{house}'
+        data, headers = api.get(path, cfg["dynamic_namespace"],
+                                if_modified_since=last[0] if last else None)
+        if data and cfg.get("ruleset_id"):
+            # Forever keeps commodities (stackable mats) per house, in a separate list
+            com, _ = api.get(path + "/commodities", cfg["dynamic_namespace"])
+            if com and com.get("auctions"):
+                data["auctions"] = (data.get("auctions") or []) + com["auctions"]
+        if not data:
+            if verbose:
+                print(stamp(), f"{label}: no new data yet (Blizzard updates about once an hour).")
+            continue
+        lm = headers.get("Last-Modified", "")
+        if last and lm and lm == last[0]:
+            if verbose:
+                print(stamp(), f"{label}: same snapshot as last time, skipping.")
+            continue
+        try:
+            ts = int(email.utils.parsedate_to_datetime(lm).timestamp()) if lm else int(time.time())
+        except (TypeError, ValueError):
+            ts = int(time.time())
+        stats = ingest(con, house, ts, data.get("auctions") or [], lm)
+        for k in totals:
+            totals[k] += stats[k]
+        got_any = True
         if verbose:
-            print(stamp(), "No new auction data yet (Blizzard updates about once an hour).")
+            print(stamp(), f'{label}: {stats["auctions"]:,} auctions / {stats["items"]:,} items, '
+                           f'{stats["sold_listings"]:,} likely sales')
+
+    if not got_any:
         return False
-    lm = headers.get("Last-Modified", "")
-    if last and lm and lm == last[0]:
-        if verbose:
-            print(stamp(), "Same snapshot as last time, skipping.")
-        return False
-    try:
-        ts = int(email.utils.parsedate_to_datetime(lm).timestamp()) if lm else int(time.time())
-    except (TypeError, ValueError):
-        ts = int(time.time())
-    stats = ingest(con, ts, data.get("auctions") or [], lm)
+
     prune(con, int(cfg.get("history_days", 28)))
     named = fetch_item_info(api, con, cfg, int(cfg.get("names_per_run", 1500)))
     out = export_lua(con, cfg)
     if verbose:
-        print(stamp(), f'Saved {stats["auctions"]:,} auctions / {stats["items"]:,} items, '
-                       f'{stats["sold_listings"]:,} likely sales, {named} new item names -> {out}')
+        print(stamp(), f'Saved {totals["auctions"]:,} auctions across {len(houses)} '
+                       f'house{"s" if len(houses) != 1 else ""}, {named} new item names -> {out}')
     return True
 
 
@@ -556,19 +634,46 @@ def setup_forever(cfg: dict, api: "Api") -> bool:
     else:
         print("\nCouldn't tell which houses belong to this server type, so here are all of them.")
         print("Alliance and Blackwater are the two you can actually trade in; Horde you cannot.")
-    hpick = 0
     for i, (hid, name) in enumerate(h_opts):
         print(f"  {i + 1}. {name} (id {hid})")
-        if hpick == 0 and "alliance" in name.lower():
-            hpick = i + 1
-    hchoice = int(ask("Pick your auction house", str(hpick or 1)))
-    hid, hname = h_opts[hchoice - 1]
+    print("\nYou can track more than one: type the numbers separated by commas, or 'all'.")
+    print("Alliance plus Blackwater is the useful pair - those are the two you can trade in.")
 
+    # Default: your faction's house first, then the neutral Blackwater one.
+    default_idx = [i + 1 for i, (_, n) in enumerate(h_opts) if "alliance" in n.lower()][:1]
+    default_idx += [i + 1 for i, (_, n) in enumerate(h_opts) if "blackwater" in n.lower()][:1]
+    if not default_idx:
+        default_idx = [1]
+    answer = ask("Pick your auction houses", ",".join(str(i) for i in default_idx)).strip()
+
+    if answer.lower() in ("all", "a", "*"):
+        chosen = list(range(1, len(h_opts) + 1))
+    else:
+        chosen = []
+        for part in answer.replace(" ", "").split(","):
+            if not part:
+                continue
+            if not part.isdigit() or not (1 <= int(part) <= len(h_opts)):
+                print(f"  Ignoring '{part}' - not one of the numbers above.")
+                continue
+            if int(part) not in chosen:
+                chosen.append(int(part))
+    if not chosen:
+        print("Nothing picked, using the first one.")
+        chosen = [1]
+
+    picked = [h_opts[i - 1] for i in chosen]
     cfg["dynamic_namespace"] = ns
     cfg["static_namespace"] = f'static-forever-{cfg["region"]}'
-    cfg["ruleset_id"], cfg["auction_house_id"] = rid, hid
+    cfg["ruleset_id"] = rid
+    cfg["auction_house_ids"] = [hid for hid, _ in picked]
+    cfg["auction_house_id"] = picked[0][0]          # the default view in game
+    cfg["house_labels"] = {str(hid): nm for hid, nm in picked}
     cfg["connected_realm_id"] = None
-    cfg["market_label"] = f"WoW Forever {rname} - {hname} ({hid})"
+    short = [nm.replace(" Auction House", "") for _, nm in picked]
+    cfg["market_label"] = f'WoW Forever {rname} - {" + ".join(short)}'
+    print(f'\nTracking {len(picked)} house{"s" if len(picked) != 1 else ""}: '
+          f'{", ".join(f"{nm} ({hid})" for hid, nm in picked)}')
     return True
 
 
@@ -602,6 +707,8 @@ def setup_realms(cfg: dict, api: "Api") -> bool:
     cr_id, ah_id, label = options[choice - 1]
     cfg["dynamic_namespace"], cfg["static_namespace"] = ns, ns.replace("dynamic-", "static-", 1)
     cfg["connected_realm_id"], cfg["auction_house_id"], cfg["market_label"] = cr_id, ah_id, label
+    cfg["auction_house_ids"] = [ah_id]
+    cfg["house_labels"] = {str(ah_id): label}
     cfg["ruleset_id"] = None
     return True
 

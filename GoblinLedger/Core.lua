@@ -14,6 +14,7 @@ GL.DEFAULTS = {
     ownProfsOnly = true,     -- only recipes the character you're on knows
     minSold = 0,             -- hide crafts selling fewer than this per day
     hideUnprofitable = false,
+    priceHouse = 0,          -- 0 = cheapest of the houses you track; or a house id
     buySource = "market",    -- market | minbuyout | historical
     sellSource = "market",   -- market | historical | lower
     ahCut = 5,

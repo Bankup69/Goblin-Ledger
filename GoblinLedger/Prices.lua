@@ -16,32 +16,88 @@ function Prices:Meta()
   }
 end
 
-function Prices:Count()
-  if not self._count then
-    local n = 0
-    for _ in pairs(data().items or {}) do n = n + 1 end
-    self._count = n
-  end
-  return self._count
+-- ------------------------------------------------------------- houses
+-- The sync app can track several auction houses (your faction's and Blackwater).
+
+function Prices:Houses()
+  local m = data().meta or {}
+  if m.houses and #m.houses > 0 then return m.houses end
+  return { { id = m.primaryHouse or 0, name = m.market ~= "" and m.market or "Auction house" } }
 end
 
--- Full record for an item, or nil if the AH has never seen it.
-function Prices:Get(id)
-  if not id then return nil end
-  local hit = cache[id]
-  if hit ~= nil then return hit or nil end
-  local raw = (data().items or {})[id]
-  if not raw then cache[id] = false return nil end
+function Prices:HouseName(house)
+  for _, h in ipairs(self:Houses()) do
+    if h.id == house then return h.name end
+  end
+  return "Auction house"
+end
+
+local function houseTable(house)
+  local d = data()
+  if house and d.itemsByHouse and d.itemsByHouse[house] then return d.itemsByHouse[house] end
+  return d.items or {}
+end
+
+local function parseRecord(raw)
+  if not raw then return nil end
   local f = {}
   for field in (raw .. ","):gmatch("([^,]*),") do f[#f + 1] = field end
-  local rec = {
+  return {
     market = tonumber(f[1]) or 0, minBuyout = tonumber(f[2]) or 0, historical = tonumber(f[3]) or 0,
     qty = tonumber(f[4]) or 0, soldPerDay = tonumber(f[5]) or 0, swing = tonumber(f[6]) or 0,
     cheapHour = tonumber(f[7]) or -1, priceyHour = tonumber(f[8]) or -1,
     priceHeat = f[9] or "", salesHeat = f[10] or "",
   }
-  cache[id] = rec
+end
+
+function Prices:Count()
+  if not self._count then
+    local n = 0
+    for _ in pairs(houseTable(self:CurrentHouse())) do n = n + 1 end
+    self._count = n
+  end
+  return self._count
+end
+
+-- 0 means "whichever of my houses is cheapest"; otherwise a specific house id.
+function Prices:Setting()
+  return (GL.db and GL.db.settings and GL.db.settings.priceHouse) or 0
+end
+
+function Prices:CurrentHouse()
+  local want = self:Setting()
+  if want ~= 0 then return want end
+  local houses = self:Houses()
+  return houses[1] and houses[1].id or 0
+end
+
+-- Record for one item in one named house, or nil if that house has never seen it.
+function Prices:GetIn(id, house)
+  if not id then return nil end
+  house = house or 0
+  local c = cache[house]
+  if not c then c = {} cache[house] = c end
+  local hit = c[id]
+  if hit ~= nil then return hit or nil end
+  local rec = parseRecord(houseTable(house)[id])
+  if rec then rec.house = house end
+  c[id] = rec or false
   return rec
+end
+
+-- Full record for an item, honouring the "price from" setting.
+function Prices:Get(id)
+  local want = self:Setting()
+  if want ~= 0 then return self:GetIn(id, want) end
+  local best, bestKey
+  for _, h in ipairs(self:Houses()) do
+    local rec = self:GetIn(id, h.id)
+    if rec then
+      local key = rec.minBuyout > 0 and rec.minBuyout or rec.market
+      if key > 0 and (not best or key < bestKey) then best, bestKey = rec, key end
+    end
+  end
+  return best
 end
 
 function Prices:Live(id)

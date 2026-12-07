@@ -93,3 +93,23 @@ Setup listed all 15 auction houses, including 12 belonging to other server types
 Known limitation: the sync still tracks one house at a time. Multi-house tracking
 (Alliance + Blackwater together) needs a per-house column through the database, the Lua
 export and the addon UI; that is the next version.
+
+## 0.4.0 - 2026-12-07
+Track several auction houses at once, not one.
+- Setup now accepts a list ("1,3" or "all") instead of a single house, and defaults to
+  your faction's house plus Blackwater - the two a character can actually trade in.
+- Database is keyed by house throughout: snapshots, market, live and sold all carry a
+  house column, so each house keeps its own price history, sales estimate and heatmap.
+  A pre-0.4.0 database is rebuilt on first run; item names and vendor prices survive,
+  price history does not (it cannot be attributed to a house after the fact).
+- The hourly sync walks every tracked house, each with its own Last-Modified check, so an
+  unchanged house costs one cheap request.
+- Data.lua gains meta.houses and itemsByHouse[houseID]. `items` still holds the primary
+  house, so nothing reading the old shape breaks.
+- Addon: new "Price from" setting - "Cheapest of mine" (compares every tracked house and
+  uses the lowest) or a single named house. Prices:GetIn(id, house) exposes one house
+  directly; Prices:Houses() and Prices:HouseName() describe what's tracked.
+- Settings changes now clear the price cache, so switching house takes effect immediately.
+Tested: setup picks both houses; per-house rows land in the database; the generated
+Data.lua was loaded into a real Lua runtime and the addon's own Prices:Get returned the
+cheaper house per item under "Cheapest of mine" and the correct single house when pinned.
