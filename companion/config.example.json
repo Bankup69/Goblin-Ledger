@@ -1,0 +1,15 @@
+{
+  "client_id": "",
+  "client_secret": "",
+  "region": "us",
+  "locale": "en_US",
+  "dynamic_namespace": "",
+  "static_namespace": "",
+  "connected_realm_id": null,
+  "auction_house_id": null,
+  "market_label": "",
+  "addon_data_dir": "",
+  "history_days": 28,
+  "check_every_minutes": 15,
+  "names_per_run": 1500
+}
