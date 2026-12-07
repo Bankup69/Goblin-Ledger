@@ -659,7 +659,10 @@ def setup_forever(cfg: dict, api: "Api") -> bool:
     # Unattended, Blizzard gives no way to tell which of the same-named houses is yours,
     # so take every Alliance and Blackwater house and let the in-game "Price from"
     # setting sort out which one matches what you see at the auction house.
-    take = len(h_opts) if AUTO else 1
+    # When several houses share a name there is no way to know which is yours, so offer
+    # all of the tradeable ones by default rather than silently guessing one.
+    ambiguous = len({n for _, n in h_opts}) < len(h_opts)
+    take = len(h_opts) if (AUTO or ambiguous) else 1
     default_idx = [i + 1 for i, (_, n) in enumerate(h_opts) if "alliance" in n.lower()][:take]
     default_idx += [i + 1 for i, (_, n) in enumerate(h_opts) if "blackwater" in n.lower()][:take]
     default_idx.sort()
@@ -703,7 +706,7 @@ def setup_forever(cfg: dict, api: "Api") -> bool:
     cfg["house_labels"] = labels
     cfg["connected_realm_id"] = None
     # True when we had to take every same-named house because Blizzard won't say which is yours.
-    cfg["house_choice_is_a_guess"] = bool(AUTO and max(name_counts.values(), default=1) > 1)
+    cfg["house_choice_is_a_guess"] = max(name_counts.values(), default=1) > 1
 
     kinds: dict[str, int] = defaultdict(int)
     for _, nm in picked:

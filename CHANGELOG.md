@@ -146,3 +146,11 @@ Tested: unattended run completes with input() rigged to throw, so a single promp
 fail the test; labels and the summarised market string verified; the generated Data.lua
 loaded into a real Lua runtime, where "Automatic" resolved to the primary house under a
 guessed list and pinning to a specific house overrode it.
+
+## 0.4.3 - 2026-12-07
+The interactive setup still defaulted to a single guessed house; only autosetup took all.
+- When several houses share a name, both paths now default to every tradeable house
+  (all Alliance + all Blackwater), so pressing Enter can no longer pick the wrong one
+  silently. Horde houses stay out of the default; "all" still includes them.
+- house_choice_is_a_guess is set whenever names are duplicated, not only unattended,
+  so the addon's "Automatic" price source stays pinned to one house in that case too.
