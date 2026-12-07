@@ -166,3 +166,17 @@ can each start another.
   (an export while a fetch is writing) waits instead of erroring.
 Tested: a second process launched against a running one exits with the message, and a
 third started after the first died acquires the lock normally.
+
+## 0.4.5 - 2026-12-07
+"No crafting profession found" on a character that has one.
+- Root cause: the skill API only reports skills under an EXPANDED header, and the Trade
+  Skills header is collapsed by default, so professions were invisible to the addon.
+  Compat.ReadSkillLines now expands all headers, reads, then re-collapses exactly the
+  headers that were collapsed before, leaving the skills pane as it found it.
+- Skills are not always readable the instant PLAYER_LOGIN fires, so the scan is retried
+  at 2s, 6s and 15s while no profession is known, and again on PLAYER_ENTERING_WORLD.
+- CharKey no longer ends in a stray hyphen. WoW Forever is realmless, so GetRealmName()
+  is empty and every character was stored as "Name-"; the key is now just the name.
+  Existing characters re-register under the clean key on next login.
+Tested against a simulated Classic skill pane with Tailoring hidden under a collapsed
+Trade Skills header: it is found, and the header is left collapsed afterwards.

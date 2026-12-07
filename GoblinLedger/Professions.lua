@@ -231,7 +231,17 @@ function P:ScanTrainer()
   end
 end
 
-GL:On("PLAYER_LOGIN", function() P:ScanSkills() end)
+GL:On("PLAYER_LOGIN", function()
+  P:ScanSkills()
+  -- Skills are not always readable the instant login fires, so look again shortly after.
+  for _, wait in ipairs({ 2, 6, 15 }) do
+    GL:Debounce("skills-retry-" .. wait, wait, function()
+      local c = GL:Char()
+      if not next(c.profs or {}) then P:ScanSkills() end
+    end)
+  end
+end)
+GL:On("PLAYER_ENTERING_WORLD", function() GL:Debounce("skills", 2, function() P:ScanSkills() end) end)
 GL:On("SKILL_LINES_CHANGED", function() GL:Debounce("skills", 1, function() P:ScanSkills() end) end)
 GL:On("TRADE_SKILL_SHOW", function() GL:Debounce("ts", 0.3, function() P:ScanTradeSkill() end) end)
 GL:On("TRADE_SKILL_UPDATE", function() GL:Debounce("ts", 0.5, function() P:ScanTradeSkill() end) end)

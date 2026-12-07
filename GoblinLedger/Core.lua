@@ -140,7 +140,12 @@ function GL:Money(copper, short)
 end
 
 function GL:CharKey()
-  return (UnitName("player") or "?") .. "-" .. (GetRealmName() or "?")
+  local name = UnitName("player") or "?"
+  -- WoW Forever is realmless, so GetRealmName() is empty and the old key ended in "-".
+  local realm = GetRealmName and GetRealmName() or nil
+  if realm then realm = realm:gsub("%s+", "") end
+  if not realm or realm == "" then return name end
+  return name .. "-" .. realm
 end
 
 function GL:ShortName(charKey)

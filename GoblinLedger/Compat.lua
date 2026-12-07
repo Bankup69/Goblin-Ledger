@@ -119,10 +119,31 @@ GL.CRAFTING = {
 function Compat.ReadSkillLines()
   local out = {}
   if not GetNumSkillLines then return out end
+
+  -- The skill list only reports skills sitting under an EXPANDED header. If your
+  -- Trade Skills header is collapsed - which it is by default - professions are
+  -- invisible to this API and the addon sees none. Expand everything, read, then
+  -- put back exactly the headers that were collapsed.
+  local wasCollapsed = {}
+  if ExpandSkillHeader then
+    for i = 1, GetNumSkillLines() do
+      local name, isHeader, isExpanded = GetSkillLineInfo(i)
+      if isHeader and name and not isExpanded then wasCollapsed[name] = true end
+    end
+    if next(wasCollapsed) then ExpandSkillHeader(0) end
+  end
+
   for i = 1, GetNumSkillLines() do
     local name, isHeader, _, rank, _, _, maxRank = GetSkillLineInfo(i)
     if name and not isHeader and GL.PROFESSIONS[name] then
       out[name] = { rank = rank, max = maxRank }
+    end
+  end
+
+  if next(wasCollapsed) and CollapseSkillHeader then
+    for i = GetNumSkillLines(), 1, -1 do
+      local name, isHeader = GetSkillLineInfo(i)
+      if isHeader and name and wasCollapsed[name] then CollapseSkillHeader(i) end
     end
   end
   return out
