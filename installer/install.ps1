@@ -1,4 +1,4 @@
-# Goblin Ledger installer 0.3.2
+# Goblin Ledger installer 0.3.3
 # Cleans up every stray copy, then installs to ONE fixed place: C:\GoblinLedger
 # Writes a log to the Desktop and never closes without showing you why.
 
@@ -16,7 +16,7 @@ function Warn($msg) { Write-Host $msg -ForegroundColor Yellow }
 $script:Problem = $null
 
 try {
-    Say "== Goblin Ledger installer 0.3.2 ==" "Green"
+    Say "== Goblin Ledger installer 0.3.3 ==" "Green"
     Say "A log of everything is being saved to your Desktop as GoblinLedger-install-log.txt"
     Write-Host ""
 
@@ -193,7 +193,9 @@ try {
     }
     $cfg.addon_data_dir = $dstData
     if (-not $cfg.client_id) { $cfg.client_id = "37c5071184dd46da85bcfd4648752d6d" }
-    $cfg | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 $cfgPath
+    # WriteAllText with UTF8Encoding($false) = no byte-order mark. Set-Content -Encoding UTF8
+    # adds one in Windows PowerShell 5.1, and Python's json refuses to read it.
+    [System.IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding $false))
 
     # Launchers use the full path to python.exe, so PATH never matters again
     "@echo off`r`ntitle Goblin Ledger Setup`r`ncd /d `"%~dp0`"`r`n`"$Python`" goblin_sync.py setup`r`necho.`r`npause`r`n" |

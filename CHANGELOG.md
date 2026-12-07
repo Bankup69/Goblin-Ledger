@@ -74,3 +74,11 @@ and a failing installer window closed before the error could be read.
 - start_sync.bat and setup.bat are generated with the full path to python.exe, so PATH is irrelevant.
 - Adds a "Goblin Ledger Sync" shortcut to the Desktop as well as to Startup.
 - Client secret is no longer shipped inside the package; setup asks for it on the user's machine.
+
+## 0.3.3 - 2026-12-07
+Fixes "Unexpected UTF-8 BOM" crash on every run of the sync app.
+- The 0.3.2 installer wrote config.json with Set-Content -Encoding UTF8, which in Windows
+  PowerShell 5.1 prepends a byte-order mark. Python's json module rejects it outright.
+  The installer now writes the file with UTF8Encoding($false) - no BOM.
+- load_config() reads with encoding="utf-8-sig" as well, so a BOM from any source is tolerated
+  rather than fatal.

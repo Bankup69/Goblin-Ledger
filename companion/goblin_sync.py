@@ -77,7 +77,8 @@ MIN_SNAPSHOTS_FOR_HEAT = 24
 def load_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
     if os.path.exists(CONFIG_PATH):
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+        # utf-8-sig: tolerates a byte-order mark, which Windows PowerShell adds
+        with open(CONFIG_PATH, "r", encoding="utf-8-sig") as f:
             cfg.update(json.load(f))
     return cfg
 
