@@ -2,15 +2,18 @@
 ## Title: |cffd4af37Goblin Ledger|r
 ## Notes: Auction house prices, time-of-day heatmaps, crafting profit and the cheapest way to level professions - across all your characters.
 ## Author: OctoPisces Labs
-## Version: 0.1.0
+## Version: 0.2.0
 ## SavedVariables: GoblinLedgerDB
 ## OptionalDeps: GoblinLedger_Data
 
 Core.lua
 Compat.lua
 Prices.lua
+DB\RecipeDB.lua
+Recipes.lua
 Inventory.lua
 Professions.lua
+Travel.lua
 Sources.lua
 Profit.lua
 Planner.lua

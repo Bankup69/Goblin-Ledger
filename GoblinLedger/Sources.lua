@@ -34,86 +34,119 @@ end
 
 GL:On("MERCHANT_SHOW", function() GL:Debounce("merchant", 0.3, function() S:ScanMerchant() end) end)
 
--- The recipe item for a recipe, if one exists (from AH data or what we've seen).
+-- The recipe item for a recipe, if one exists.
 function S:RecipeItem(r)
+  if r.items and r.items[1] then return r.items[1] end
   local hit = GL.Prices:RecipeItemFor(r.name)
   if hit then return hit.id, hit.req end
-  if r.recipeItem then return r.recipeItem end
+  if r.saved and r.saved.recipeItem then return r.saved.recipeItem end
   return nil
 end
 
-local function timeCost()
-  local s = GL.db.settings
-  return (s.fetchMinutes / 60) * s.goldPerHour * 10000
+local function npcText(npc, minutes, how)
+  local t = string.format("%s - %s", npc.name, GL.Travel:WhereText(npc))
+  if minutes then t = t .. string.format(", ~%d min (%s)", minutes, how) end
+  return t
 end
 
--- Every way to learn a recipe, cheapest real cost first.
--- Each option: { kind = "trainer"|"ah"|"vendor"|"unknown", price, cost, text }
+-- Every way to learn a recipe, cheapest real cost (price + your travel time) first.
+-- Each option: { kind, price, cost, text, npc? }
 function S:Options(r)
   local opts = {}
-  local travel = timeCost()
-  if r.fromTrainer and r.trainCost then
-    local where = ""
-    local places = GL.db.places[r.prof]
-    if places then
-      for npc, p in pairs(places) do where = string.format(" - %s, %s", npc, p.zone or "?") break end
-    end
-    opts[#opts + 1] = { kind = "trainer", price = r.trainCost, cost = r.trainCost,
-      text = "Trainer " .. GL:Money(r.trainCost) .. where }
+  local T = GL.Travel
+
+  if r.auto then
+    opts[#opts + 1] = { kind = "auto", price = 0, cost = 0, text = "Comes with the profession - nothing to buy" }
+    return opts
   end
+
+  -- 1. Already own the recipe item somewhere?
+  local ownedItem, where = GL.Recipes:OwnedRecipeItem(r)
+  if ownedItem then
+    local e = where[1]
+    local mine = e.mine
+    opts[#opts + 1] = { kind = "owned", price = 0, cost = mine and 0 or 30, itemID = ownedItem, -- 30c postage
+      text = mine and ("You already have it (" .. e.where .. ") - just use it")
+        or string.format("%s has it (%s) - mail it over, it's free", GL:ShortName(e.char), e.where) }
+  end
+
+  -- 2. Trainer.
+  local trainers = r.trainers
+  if (not trainers or #trainers == 0) and r.saved and r.saved.fromTrainer then trainers = nil end
+  if trainers and #trainers > 0 then
+    local npc, minutes, how = T:Nearest(trainers)
+    local price = r.trainCost or 0
+    if npc then
+      opts[#opts + 1] = { kind = "trainer", price = price, cost = price + T:TimeCost(minutes), npc = npc,
+        minutes = minutes, text = "Trainer " .. GL:Money(price) .. ": " .. npcText(npc, minutes, how) }
+    end
+  elseif r.saved and r.saved.fromTrainer and r.saved.trainCost then
+    opts[#opts + 1] = { kind = "trainer", price = r.saved.trainCost, cost = r.saved.trainCost + T:TimeCost(),
+      text = "Trainer " .. GL:Money(r.saved.trainCost) .. " (your " .. r.prof .. " trainer)" }
+  end
+
   local itemID = self:RecipeItem(r)
   if itemID then
+    -- 3. Auction house.
     local rec = GL.Prices:Get(itemID)
     local live = GL.Prices:Live(itemID)
     local ah = live or (rec and rec.qty > 0 and (rec.minBuyout > 0 and rec.minBuyout or rec.market)) or nil
     if ah then
       opts[#opts + 1] = { kind = "ah", price = ah, cost = ah, itemID = itemID,
         text = "Auction house " .. GL:Money(ah) .. (rec and rec.qty > 0 and string.format(" (%d listed)", rec.qty) or "") }
-    elseif rec then
-      opts[#opts + 1] = { kind = "ah-none", price = nil, cost = math.huge, itemID = itemID,
-        text = "Auction house: none listed right now (usually " .. GL:Money(rec.historical) .. ")" }
     end
-    local vendors = GL.db.vendorRecipes[itemID]
-    if vendors then
-      for npc, v in pairs(vendors) do
-        local myFaction = UnitFactionGroup("player")
-        if not v.faction or v.faction == myFaction then
-          local loc = v.x and string.format("%s (%.0f, %.0f)", v.zone or "?", v.x, v.y) or (v.zone or "?")
-          opts[#opts + 1] = { kind = "vendor", price = v.price, cost = v.price + travel, itemID = itemID,
-            text = string.format("Vendor %s - %s, %s%s", GL:Money(v.price), npc, loc, v.limited and " (limited stock)" or "") }
+
+    -- 4. Vendors (database + any you've visited).
+    local _, dbPrice = GL.Recipes:RecipeItemInfo(itemID)
+    local npc, minutes, how, limited = T:Nearest(GL.Recipes:VendorsOf(itemID))
+    if npc then
+      local price = dbPrice or 0
+      opts[#opts + 1] = { kind = "vendor", price = price, cost = price + T:TimeCost(minutes), itemID = itemID,
+        npc = npc, minutes = minutes,
+        text = "Vendor " .. GL:Money(price) .. ": " .. npcText(npc, minutes, how) .. (limited and " - limited stock" or "") }
+    else
+      local seen = GL.db.vendorRecipes[itemID]
+      if seen then
+        for name, v in pairs(seen) do
+          if not v.faction or v.faction == UnitFactionGroup("player") then
+            opts[#opts + 1] = { kind = "vendor", price = v.price, cost = v.price + T:TimeCost(), itemID = itemID,
+              text = string.format("Vendor %s: %s - %s", GL:Money(v.price), name, v.zone or "?") }
+            break
+          end
         end
       end
+    end
+
+    -- 5. Drop / quest only.
+    if not ah and not npc then
+      local usual = rec and rec.historical > 0 and (" (usually " .. GL:Money(rec.historical) .. ")") or ""
+      opts[#opts + 1] = { kind = "drop", price = nil, cost = math.huge, itemID = itemID,
+        text = "Drop or quest reward - none on the AH right now" .. usual }
     end
   end
   table.sort(opts, function(a, b) return (a.cost or math.huge) < (b.cost or math.huge) end)
   return opts
 end
 
--- One line verdict: "Buy on AH - 3g cheaper than a 15 min trip" etc.
+-- One-line verdict plus the options.
 function S:Verdict(r)
   local opts = self:Options(r)
   local best = opts[1]
+  local C = GL.COLORS
   if not best or best.cost == math.huge then
-    return GL.COLORS.grey .. "Source unknown - visit a trainer/vendor or check the AH|r", opts
+    return C.grey .. (best and best.text or "No known source - check the AH") .. "|r", opts
   end
-  if best.kind == "ah" then
-    local vendor
-    for _, o in ipairs(opts) do if o.kind == "vendor" then vendor = o break end end
-    if vendor then
-      return string.format("%sBuy on AH|r - beats the trip by %s (time valued at %dg/hr)",
-        GL.COLORS.green, GL:Money(vendor.cost - best.cost), GL.db.settings.goldPerHour), opts
-    end
-    return GL.COLORS.green .. "Buy on AH|r - " .. GL:Money(best.price), opts
-  elseif best.kind == "vendor" then
-    local ah
-    for _, o in ipairs(opts) do if o.kind == "ah" then ah = o break end end
-    if ah then
-      return string.format("%sGo get it|r - the trip saves %s over the AH", GL.COLORS.yellow,
-        GL:Money(ah.cost - best.cost)), opts
-    end
-    return GL.COLORS.yellow .. "Go get it|r - " .. best.text, opts
-  elseif best.kind == "trainer" then
-    return GL.COLORS.green .. "Train it|r - " .. best.text, opts
+  if best.kind == "auto" then return C.green .. "Comes with the profession|r", opts end
+  if best.kind == "owned" then return C.green .. "Free|r - " .. best.text, opts end
+  local second
+  for i = 2, #opts do if opts[i].cost < math.huge then second = opts[i] break end end
+  if best.kind == "ah" and second and second.npc then
+    return string.format("%sBuy on AH|r %s - beats the %d min trip by %s", C.green, GL:Money(best.price),
+      second.minutes or GL.db.settings.fetchMinutes, GL:Money(second.cost - best.cost)), opts
+  elseif best.npc and second and second.kind == "ah" then
+    return string.format("%sGo get it|r - saves %s over the AH even counting your time", C.yellow,
+      GL:Money(second.cost - best.cost)), opts
   end
-  return best.text, opts
+  local label = ({ ah = "Buy on AH", vendor = "Go get it", trainer = "Train it" })[best.kind] or "Best"
+  return C.green .. label .. "|r - " .. best.text, opts
 end

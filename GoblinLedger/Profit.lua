@@ -5,9 +5,10 @@ GL.Profit = Profit
 
 -- Cost of one craft's reagents. Returns cost (nil if any price is unknown), missing names.
 function Profit:Cost(r, owned)
-  if not r.reagents then return nil, { "reagents unknown" } end
+  local reagents = GL.Recipes:Reagents(r)
+  if not reagents or #reagents == 0 then return nil, { "reagents unknown" } end
   local total, missing = 0, {}
-  for _, rg in ipairs(r.reagents) do
+  for _, rg in ipairs(reagents) do
     local id = rg.id or GL.Prices:IdByName(rg.name)
     local unit = id and GL.Prices:Buy(id)
     if owned and id and owned[id] and owned[id] > 0 then
@@ -46,7 +47,7 @@ function Profit:Rows(filter)
   local s = GL.db.settings
   local rows = {}
   for rkey, crafters in pairs(self:Scope()) do
-    local r = GL.db.recipes[rkey]
+    local r = GL.Recipes:Get(rkey)
     if r and (not filter.prof or filter.prof == r.prof) and not r.isEnchant and r.output then
       local cost, missing = self:Cost(r)
       local each = GL.Prices:Sell(r.output)
@@ -87,7 +88,7 @@ end
 function Profit:Professions()
   local seen, list = {}, {}
   for rkey in pairs(self:Scope()) do
-    local r = GL.db.recipes[rkey]
+    local r = GL.Recipes:Get(rkey)
     if r and not seen[r.prof] then
       seen[r.prof] = true
       list[#list + 1] = r.prof

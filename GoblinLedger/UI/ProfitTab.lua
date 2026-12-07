@@ -97,7 +97,7 @@ UI:AddTab("profit", "Profit", function(p)
     local r = it.recipe
     dTitle:SetText(r.name .. C.grey .. "  -  " .. r.prof .. (r.made and r.made > 1 and ("  (makes " .. r.made .. ")") or "") .. "|r")
     local lines = {}
-    for _, rg in ipairs(r.reagents or {}) do
+    for _, rg in ipairs(GL.Recipes:Reagents(r) or {}) do
       local id = rg.id or GL.Prices:IdByName(rg.name)
       local unit = id and GL.Prices:Buy(id)
       local own = ""

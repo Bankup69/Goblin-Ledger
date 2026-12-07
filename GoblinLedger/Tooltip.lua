@@ -37,6 +37,19 @@ local function addLines(tip, id)
       added = true
     end
   end
+  -- Recipe items: who already knows it.
+  local r = GL.Recipes and GL.Recipes:ByRecipeItem(id)
+  if r then
+    local who = {}
+    for key, c in pairs(GL.db.chars) do
+      if c.known and c.known[r.prof] and c.known[r.prof][r.key] then who[#who + 1] = GL:ShortName(key) end
+    end
+    local req = r.req and (" (" .. r.prof .. " " .. r.req .. ")") or ""
+    tip:AddLine(C.gold .. "Teaches|r " .. r.name .. req, 1, 1, 1)
+    tip:AddLine(#who > 0 and (C.green .. "Known by: " .. table.concat(who, ", ") .. "|r")
+      or (C.yellow .. "None of your characters know this yet|r"))
+    added = true
+  end
   if added then tip:Show() end
 end
 

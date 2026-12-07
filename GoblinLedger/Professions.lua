@@ -52,17 +52,27 @@ local function clamp(v, b)
   return v
 end
 
--- Returns yellowAt, greenAt, greyAt, startsAt, exact(bool)
+-- Returns yellowAt, greenAt, greyAt, startsAt, exact(bool).
+-- Built-in database values are exact (green is always halfway between yellow and grey).
+-- If Forever changed a recipe, what the addon sees in your profession window wins.
 function P:Thresholds(r)
-  local t = r.th or {}
-  local start = r.req or r.orangeLo
-  if not start then
-    if t.y and t.y.hi then start = math.max(1, t.y.hi - EST.y) else start = 1 end
+  local t = (r.saved and r.saved.th) or r.th or {}
+  local start = r.req or r.orangeLo or (r.saved and r.saved.orangeLo)
+  local y, g, gr, exact
+  if r.y and r.gr and r.gr > 0 then
+    y, gr = clamp(r.y, t.y), clamp(r.gr, t.gr)
+    g = math.floor((y + gr) / 2)
+    exact = true
+    start = start or 1
+  else
+    if not start then
+      if t.y and t.y.hi then start = math.max(1, t.y.hi - EST.y) else start = 1 end
+    end
+    y = clamp(start + EST.y, t.y)
+    g = math.max(y, clamp(start + EST.g, t.g))
+    gr = math.max(g + 1, clamp(start + EST.gr, t.gr))
+    exact = t.y and t.y.lo == t.y.hi and t.gr and t.gr.lo == t.gr.hi or false
   end
-  local y = clamp(start + EST.y, t.y)
-  local g = math.max(y, clamp(start + EST.g, t.g))
-  local gr = math.max(g + 1, clamp(start + EST.gr, t.gr))
-  local exact = t.y and t.y.lo == t.y.hi and t.gr and t.gr.lo == t.gr.hi or false
   return y, g, gr, start, exact
 end
 
@@ -103,6 +113,7 @@ local function storeScan(prof, rank, maxRank, list)
     if s.output then GL.Prices:RememberName(s.name, s.output) end
     P:Observe(r, s.color, rank)
     c.known[prof][key] = true
+    if GL.Recipes then GL.Recipes:Touch(r, key) end
   end
   GL:Fire("RECIPES", prof)
 end
@@ -196,14 +207,16 @@ function P:ScanTrainer()
       local skillName, skillLevel = GetTrainerServiceSkillReq(i)
       if skillName and GL.PROFESSIONS[skillName] then
         prof = skillName
-        local r = P:Recipe(skillName, name, true)
+        local r, key = P:Recipe(skillName, name, true)
         r.req = skillLevel or r.req
         r.trainCost = GetTrainerServiceCost(i)
         r.fromTrainer = true
         r.output = r.output or GL:ItemIDFromLink(GetTrainerServiceItemLink and GetTrainerServiceItemLink(i))
-        if not r.reagents then
+        local merged = GL.Recipes and GL.Recipes:Get(key)
+        if not r.reagents and not (merged and merged.reagentText) then
           r.reagents = parseReagents(tooltipLines("SetTrainerService", i))
         end
+        if GL.Recipes then GL.Recipes:Touch(r, key) end
         count = count + 1
       end
     end

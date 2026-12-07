@@ -99,6 +99,7 @@ end
 GL:On("PLAYER_LOGIN", function()
   Inv:ScanBags()
 end)
+GL:On("PLAYER_MONEY", function() GL:Char().money = GetMoney() GL:Fire("INVENTORY") end)
 GL:On("BAG_UPDATE", function()
   GL:Debounce("bags", 0.5, function() Inv:ScanBags(); Inv:ScanBank() end)
 end)

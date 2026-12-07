@@ -1,7 +1,7 @@
 -- Goblin Ledger: core, saved data, events, slash commands.
 local ADDON, GL = ...
 _G.GoblinLedger = GL
-GL.version = "0.1.0"
+GL.version = "0.2.0"
 
 GL.COLORS = {
   gold = "|cffd4af37", white = "|cffffffff", grey = "|cff9d9d9d", green = "|cff1eff00",
@@ -245,8 +245,12 @@ function GL:DebugReport()
   local meta = self.Prices:Meta()
   print("  Price data: " .. meta.snapshots .. " snapshots, " .. self.Prices:Count() .. " items, market '" ..
     tostring(meta.market) .. "'")
-  local n = 0
-  for _ in pairs(self.db.recipes) do n = n + 1 end
-  print("  Recipes recorded: " .. n)
+  local n, seen = 0, 0
+  for _ in pairs(self.Recipes.byKey) do n = n + 1 end
+  for _ in pairs(self.db.recipes) do seen = seen + 1 end
+  print("  Recipes: " .. n .. " in database, " .. seen .. " seen in game")
+  print("  Map coordinates calibrated:", has(self.db.coordCalibrated), "(talk to any vendor/trainer once)")
+  print("  TomTom arrows:", has(TomTom))
+  print("  Known-recipe check (IsPlayerSpell):", has(IsPlayerSpell or IsSpellKnown))
   self:Print("Screenshot this or copy it to Claude if something isn't working.")
 end

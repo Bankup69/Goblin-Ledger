@@ -52,7 +52,7 @@ function Prices:Live(id)
 end
 
 function Prices:VendorBuy(id)
-  return GL.db.vendorPrices[id]
+  return GL.db.vendorPrices[id] or (GL.Recipes and GL.Recipes:VendorPrice(id))
 end
 
 function Prices:VendorSell(id)
@@ -96,13 +96,14 @@ end
 -- ---------------------------------------------------------------- names
 function Prices:Name(id)
   if not id then return "?" end
-  local n = (data().names or {})[id]
+  local n = (data().names or {})[id] or (_G.GoblinLedger_RecipeDB and GoblinLedger_RecipeDB.names[id])
   if n then return n end
   return (GL.Compat.ItemInfo(id)) or ("item:" .. id)
 end
 
 local function buildNameIndex()
   nameIndex = {}
+  for id, n in pairs((_G.GoblinLedger_RecipeDB or {}).names or {}) do nameIndex[n:lower()] = id end
   for id, n in pairs(data().names or {}) do nameIndex[n:lower()] = id end
   for n, id in pairs(GL.db.nameCache) do nameIndex[n] = nameIndex[n] or id end
 end
