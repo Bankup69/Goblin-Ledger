@@ -57,3 +57,20 @@ Sync app fix: setup crashed with "HTTP Error 403" on WoW Forever.
 - Item names come from static-forever-{region}.
 - A 403 from Blizzard is now treated as "not here, try the next option" instead of crashing.
 - Old realm-based lookup kept as a fallback.
+
+## 0.3.2 - 2026-12-07
+Installer rewrite. Files had ended up scattered across the WoW folder, Documents and Downloads,
+and a failing installer window closed before the error could be read.
+- New installer/install.ps1 + INSTALL.bat.
+- Installs the sync app to one fixed path, C:\GoblinLedger, instead of Documents
+  (Documents can be redirected into OneDrive, which is where the previous run went missing).
+- Removes stray copies first: companion/ and nested GoblinLedger/ folders under AddOns,
+  and old app folders in Documents, OneDrive\Documents and Downloads. Existing
+  config.json and goblin.sqlite are copied to the new location before anything is deleted.
+- Finds Python in the newer %LOCALAPPDATA%\Python\pythoncore-3.x-64 layout, which the
+  previous installer missed.
+- Whole run is wrapped: a transcript is written to the Desktop as GoblinLedger-install-log.txt
+  and the window always waits for Enter, so an error can never scroll past and vanish.
+- start_sync.bat and setup.bat are generated with the full path to python.exe, so PATH is irrelevant.
+- Adds a "Goblin Ledger Sync" shortcut to the Desktop as well as to Startup.
+- Client secret is no longer shipped inside the package; setup asks for it on the user's machine.
