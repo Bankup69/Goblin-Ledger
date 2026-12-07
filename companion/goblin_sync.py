@@ -530,17 +530,32 @@ def setup_forever(cfg: dict, api: "Api") -> bool:
     choice = int(ask("Pick your server type", str(pick or 1)))
     rid, rname = rs_opts[choice - 1]
 
-    houses, _ = api.get(f"/data/wow/ruleset/{rid}/auctions/", ns)   # trailing slash required
-    hlist = (houses or {}).get("auctions") or []
-    h_opts = []
-    for h in hlist:
-        hid = _id_from(h, "auctions")
-        if hid is not None:
-            h_opts.append((hid, h.get("name") if isinstance(h.get("name"), str) else str(h.get("name", hid))))
+    # /auctions/ returns every house on every ruleset (15 of them), which is useless for
+    # picking yours. The ruleset's own detail lists only its three houses, so prefer that.
+    def _houses_from(entries):
+        out = []
+        for h in entries or []:
+            hid = _id_from(h, "auctions")
+            if hid is None:
+                continue
+            nm = h.get("name")
+            out.append((hid, nm if isinstance(nm, str) else str(nm or hid)))
+        return out
+
+    detail, _ = api.get(f"/data/wow/ruleset/{rid}", ns)
+    h_opts = _houses_from((detail or {}).get("auctions"))
+    narrowed = bool(h_opts)
+    if not narrowed:
+        houses, _ = api.get(f"/data/wow/ruleset/{rid}/auctions/", ns)   # trailing slash required
+        h_opts = _houses_from((houses or {}).get("auctions"))
     if not h_opts:
         print("Found the server type but no auction houses. Send Claude this window.")
         return False
-    print("\nAuction houses:")
+    if narrowed:
+        print(f"\nThese are the {len(h_opts)} auction houses on {rname}:")
+    else:
+        print("\nCouldn't tell which houses belong to this server type, so here are all of them.")
+        print("Alliance and Blackwater are the two you can actually trade in; Horde you cannot.")
     hpick = 0
     for i, (hid, name) in enumerate(h_opts):
         print(f"  {i + 1}. {name} (id {hid})")

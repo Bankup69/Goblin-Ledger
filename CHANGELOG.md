@@ -82,3 +82,14 @@ Fixes "Unexpected UTF-8 BOM" crash on every run of the sync app.
   The installer now writes the file with UTF8Encoding($false) - no BOM.
 - load_config() reads with encoding="utf-8-sig" as well, so a BOM from any source is tolerated
   rather than fatal.
+
+## 0.3.4 - 2026-12-07
+Setup listed all 15 auction houses, including 12 belonging to other server types.
+- /data/wow/ruleset/{id}/auctions/ returns every house on every ruleset. Setup now reads
+  /data/wow/ruleset/{id} first and uses that ruleset's own three houses (Alliance, Horde,
+  Blackwater), falling back to the full list only if the detail endpoint doesn't carry them.
+- When it has to fall back, it says so and notes that Alliance and Blackwater are the only
+  two a given character can trade in.
+Known limitation: the sync still tracks one house at a time. Multi-house tracking
+(Alliance + Blackwater together) needs a per-house column through the database, the Lua
+export and the addon UI; that is the next version.
