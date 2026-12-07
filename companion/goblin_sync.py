@@ -49,7 +49,8 @@ DEFAULT_CONFIG = {
     "connected_realm_id": None,   # older Classic-style API, fallback only
     "auction_house_id": None,     # primary house (back-compat / default view)
     "auction_house_ids": [],      # every house tracked, e.g. Alliance + Blackwater
-    "house_labels": {},           # {"111": "Alliance Auction House"}
+    "house_labels": {},           # {"111": "Alliance 111"}
+    "house_choice_is_a_guess": False,
     "market_label": "",
     "addon_data_dir": "",         # ..._forever_/Interface/AddOns/GoblinLedger_Data
     "history_days": 28,
@@ -441,6 +442,7 @@ def export_lua(con: sqlite3.Connection, cfg: dict, out_dir: str | None = None) -
         f"    market = {lua_str(cfg.get('market_label') or '')},",
         f"    heatLow = {HEAT_LOW}, heatHigh = {HEAT_HIGH},",
         f"    primaryHouse = {primary if primary is not None else 0},",
+        f"    houseGuess = {'true' if cfg.get('house_choice_is_a_guess') else 'false'},",
         "    houses = {",
     ]
     for h in houses:
@@ -567,7 +569,13 @@ def guess_wow_dirs() -> list[str]:
     return hits
 
 
+AUTO = False   # set by the "autosetup" command: take every default, ask nothing
+
+
 def ask(prompt: str, default: str = "") -> str:
+    if AUTO:
+        print(f"{prompt}: {default}   (chosen for you)")
+        return default
     v = input(f"{prompt}{' [' + default + ']' if default else ''}: ").strip()
     return v or default
 
@@ -647,9 +655,14 @@ def setup_forever(cfg: dict, api: "Api") -> bool:
     print("\nYou can track more than one: type the numbers separated by commas, or 'all'.")
     print("Alliance plus Blackwater is the useful pair - those are the two you can trade in.")
 
-    # Default: your faction's house first, then the neutral Blackwater one.
-    default_idx = [i + 1 for i, (_, n) in enumerate(h_opts) if "alliance" in n.lower()][:1]
-    default_idx += [i + 1 for i, (_, n) in enumerate(h_opts) if "blackwater" in n.lower()][:1]
+    # Default: your faction's house, then the neutral Blackwater one.
+    # Unattended, Blizzard gives no way to tell which of the same-named houses is yours,
+    # so take every Alliance and Blackwater house and let the in-game "Price from"
+    # setting sort out which one matches what you see at the auction house.
+    take = len(h_opts) if AUTO else 1
+    default_idx = [i + 1 for i, (_, n) in enumerate(h_opts) if "alliance" in n.lower()][:take]
+    default_idx += [i + 1 for i, (_, n) in enumerate(h_opts) if "blackwater" in n.lower()][:take]
+    default_idx.sort()
     if not default_idx:
         default_idx = [1]
     answer = ask("Pick your auction houses", ",".join(str(i) for i in default_idx)).strip()
@@ -671,17 +684,42 @@ def setup_forever(cfg: dict, api: "Api") -> bool:
         chosen = [1]
 
     picked = [h_opts[i - 1] for i in chosen]
+
+    # Several houses share a name, so label them with their id when that happens.
+    # Those labels are what the in-game "Price from" setting shows.
+    name_counts: dict[str, int] = defaultdict(int)
+    for _, nm in picked:
+        name_counts[nm] += 1
+    labels = {}
+    for hid, nm in picked:
+        short = nm.replace(" Auction House", "")
+        labels[str(hid)] = f"{short} {hid}" if name_counts[nm] > 1 else short
+
     cfg["dynamic_namespace"] = ns
     cfg["static_namespace"] = f'static-forever-{cfg["region"]}'
     cfg["ruleset_id"] = rid
     cfg["auction_house_ids"] = [hid for hid, _ in picked]
     cfg["auction_house_id"] = picked[0][0]          # the default view in game
-    cfg["house_labels"] = {str(hid): nm for hid, nm in picked}
+    cfg["house_labels"] = labels
     cfg["connected_realm_id"] = None
-    short = [nm.replace(" Auction House", "") for _, nm in picked]
-    cfg["market_label"] = f'WoW Forever {rname} - {" + ".join(short)}'
+    # True when we had to take every same-named house because Blizzard won't say which is yours.
+    cfg["house_choice_is_a_guess"] = bool(AUTO and max(name_counts.values(), default=1) > 1)
+
+    kinds: dict[str, int] = defaultdict(int)
+    for _, nm in picked:
+        kinds[nm.replace(" Auction House", "")] += 1
+    if max(kinds.values(), default=1) > 1:
+        cfg["market_label"] = (f'WoW Forever {rname} - '
+                               + " + ".join(f"{n} {k}" for k, n in kinds.items()) + " houses")
+    else:
+        cfg["market_label"] = f'WoW Forever {rname} - {" + ".join(kinds)}'
+
     print(f'\nTracking {len(picked)} house{"s" if len(picked) != 1 else ""}: '
-          f'{", ".join(f"{nm} ({hid})" for hid, nm in picked)}')
+          f'{", ".join(labels[str(hid)] for hid, _ in picked)}')
+    if cfg["house_choice_is_a_guess"]:
+        print("Blizzard doesn't say which same-named house is yours, so all of them are")
+        print("being tracked. In game, Settings -> 'Price from' lets you pick the one whose")
+        print("prices match what you see at the auction house.")
     return True
 
 
@@ -723,6 +761,9 @@ def setup_realms(cfg: dict, api: "Api") -> bool:
 
 def cmd_setup(cfg: dict) -> None:
     print("\n== Goblin Ledger setup ==\n")
+    if AUTO and not cfg.get("client_secret"):
+        raise SystemExit("No Blizzard Client Secret saved yet, so setup can't run on its own.\n"
+                         "Run setup.bat once and paste it in; after that this is automatic.")
     cfg["client_id"] = ask("Blizzard API Client ID", cfg.get("client_id", ""))
     cfg["client_secret"] = ask("Blizzard API Client Secret", cfg.get("client_secret", ""))
     cfg["region"] = ask("Region (us or eu)", cfg.get("region", "us")).lower()
@@ -813,10 +854,12 @@ def cmd_status(cfg: dict) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Goblin Ledger price sync for WoW Forever")
-    p.add_argument("command", choices=["setup", "once", "run", "export", "status", "probe"])
+    p.add_argument("command", choices=["setup", "autosetup", "once", "run", "export", "status", "probe"])
     args = p.parse_args()
     cfg = load_config()
-    if args.command == "setup":
+    if args.command in ("setup", "autosetup"):
+        if args.command == "autosetup":
+            globals()["AUTO"] = True
         cmd_setup(cfg)
     elif args.command == "once":
         fetch_once(cfg, Api(cfg), db_connect())

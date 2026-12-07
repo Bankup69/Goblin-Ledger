@@ -59,9 +59,23 @@ function Prices:Count()
   return self._count
 end
 
--- 0 means "whichever of my houses is cheapest"; otherwise a specific house id.
+-- -1 not chosen, 0 cheapest of mine, anything else a specific house id.
 function Prices:Setting()
-  return (GL.db and GL.db.settings and GL.db.settings.priceHouse) or 0
+  local want = GL.db and GL.db.settings and GL.db.settings.priceHouse
+  if want == nil then want = -1 end
+  if want ~= -1 then return want end
+  -- Not chosen yet. If the sync app had to guess which same-named house is yours,
+  -- comparing across them would mix in houses you cannot trade in, so stick to one.
+  if (data().meta or {}).houseGuess then
+    local houses = self:Houses()
+    return houses[1] and houses[1].id or 0
+  end
+  return 0
+end
+
+-- True when the sync app couldn't tell which same-named house is yours.
+function Prices:HouseIsAGuess()
+  return ((data().meta or {}).houseGuess) and true or false
 end
 
 function Prices:CurrentHouse()

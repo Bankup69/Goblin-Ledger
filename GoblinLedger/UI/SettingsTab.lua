@@ -59,7 +59,7 @@ UI:AddTab("settings", "Settings", function(p)
   c1:Slider("minSold", "Hide items selling fewer than", 0, 50, 1, function(v) return v .. " a day" end)
   -- Which auction house the prices come from. Built from whatever the sync app tracks.
   c1:Cycle("priceHouse", "Price from", function()
-    local list = { { value = 0, text = "Cheapest of mine" } }
+    local list = { { value = -1, text = "Automatic" }, { value = 0, text = "Cheapest of mine" } }
     for _, h in ipairs(GL.Prices:Houses()) do
       list[#list + 1] = { value = h.id, text = (h.name or "House"):gsub(" Auction House", "") }
     end
@@ -78,6 +78,7 @@ UI:AddTab("settings", "Settings", function(p)
   c1:Slider("liveMaxAge", "Live prices count for", 5, 120, 5, function(v) return v .. " min" end)
   c1:Note("Market = average of the cheapest quarter of listings, refreshed every hour by the sync app.")
   c1:Note("Price from: 'Cheapest of mine' compares every house the sync app tracks and uses the\ncheapest. Pick a single house to price against that one only.")
+  c1:Note("If several houses share a name, open the auction house in game, check one common\nitem, and pick the house whose price matches. That one is yours.")
 
   -- Column 2: level up planner ------------------------------------------------
   local c2 = column(264, "Level Up Planner")

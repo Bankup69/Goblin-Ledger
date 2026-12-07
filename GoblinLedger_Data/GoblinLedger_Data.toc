@@ -2,6 +2,6 @@
 ## Title: |cffd4af37Goblin Ledger|r Price Data
 ## Notes: Price history written by the Goblin Ledger Sync app on your PC. Updated hourly; /reload in game to load new data.
 ## Author: OctoPisces Labs
-## Version: 0.4.0
+## Version: 0.4.2
 
 Data.lua

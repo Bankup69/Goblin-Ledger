@@ -1,4 +1,4 @@
-# Goblin Ledger installer 0.4.1
+# Goblin Ledger installer 0.4.2
 # Cleans up every stray copy, then installs to ONE fixed place: C:\GoblinLedger
 # Writes a log to the Desktop and never closes without showing you why.
 
@@ -16,7 +16,7 @@ function Warn($msg) { Write-Host $msg -ForegroundColor Yellow }
 $script:Problem = $null
 
 try {
-    Say "== Goblin Ledger installer 0.4.1 ==" "Green"
+    Say "== Goblin Ledger installer 0.4.2 ==" "Green"
     Say "A log of everything is being saved to your Desktop as GoblinLedger-install-log.txt"
     Write-Host ""
 
@@ -140,7 +140,19 @@ try {
         (Join-Path "$env:USERPROFILE\Documents" "GoblinLedger"),
         (Join-Path "$env:USERPROFILE\OneDrive\Documents" "GoblinLedger"),
         (Join-Path "$env:USERPROFILE\Downloads" "GoblinLedger")
-    ) | Select-Object -Unique
+    )
+    # Unpacked installer folders and loose addon copies left in Downloads or on the Desktop.
+    foreach ($dir in @("$env:USERPROFILE\Downloads", $Desktop)) {
+        if (Test-Path $dir) {
+            $oldSpots += Get-ChildItem -Path $dir -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match '^GoblinLedger' } |
+                ForEach-Object { $_.FullName }
+        }
+    }
+    # Never delete the folder this installer is running from.
+    $oldSpots = $oldSpots | Where-Object {
+        $_ -and ($Here -notlike "$_*")
+    } | Select-Object -Unique
 
     # Rescue an existing price database / config before deleting anything
     foreach ($spot in $oldSpots) {
@@ -217,13 +229,18 @@ try {
     Done "Shortcut 'Goblin Ledger Sync' is on your Desktop and starts with Windows."
 
     # ---------- 6. First-time setup ----------
-    Say "`n[6/6] First-time setup" "Green"
-    Warn "Your Client ID is already filled in - just press Enter at it."
-    Warn "It will ask for your Client Secret. Paste it and press Enter."
-    Warn "Press Enter at every other question to take the default (PvP, Alliance)."
-    Write-Host ""
+    Say "`n[6/6] Setup" "Green"
     Push-Location $AppRoot
-    & $Python goblin_sync.py setup
+    if ($cfg.client_secret) {
+        Say "Your keys are already saved, so this runs on its own. Nothing to type."
+        Write-Host ""
+        & $Python goblin_sync.py autosetup
+    } else {
+        Warn "One thing is needed: your Blizzard Client Secret."
+        Warn "Paste it at the prompt. Press Enter at every other question."
+        Write-Host ""
+        & $Python goblin_sync.py setup
+    }
     $setupCode = $LASTEXITCODE
     Pop-Location
     if ($setupCode -ne 0) { throw "Setup didn't finish cleanly (exit code $setupCode). The lines above say why." }

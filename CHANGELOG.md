@@ -125,3 +125,24 @@ Setup crashed with AttributeError: 'str' object has no attribute 'get'.
   but still requires knowing your own house id.
 - New "probe" command (probe.bat) dumps the ruleset index, each ruleset's detail and the
   first few auction-house entries verbatim. Small payloads only, no auction dumps.
+
+## 0.4.2 - 2026-12-07
+Install with nothing to type, and stop pretending the house choice is known.
+- New "autosetup" command: every question answers itself with its default. The installer
+  uses it whenever a Client Secret is already saved, so INSTALL.bat is one double-click
+  and no typing. It falls back to the interactive setup when no secret is stored yet.
+- Unattended, setup now tracks every Alliance and Blackwater house rather than guessing
+  one, because Blizzard exposes nothing that says which same-named house is yours.
+- Houses that share a name are labelled with their id ("Alliance 110", "Alliance 111"),
+  which is what the in-game "Price from" list shows. The market label summarises by count
+  instead of repeating "Alliance + Alliance + ...".
+- config gains house_choice_is_a_guess, surfaced to the addon as meta.houseGuess.
+- Addon: "Price from" default is now "Automatic". With a guessed house list that means
+  the primary house only - comparing across houses you cannot trade in would quietly
+  produce buy prices you can't act on. With a known list it still means cheapest of yours.
+- Installer cleanup also removes unpacked GoblinLedger* folders left in Downloads and on
+  the Desktop, except the one it is running from.
+Tested: unattended run completes with input() rigged to throw, so a single prompt would
+fail the test; labels and the summarised market string verified; the generated Data.lua
+loaded into a real Lua runtime, where "Automatic" resolved to the primary house under a
+guessed list and pinning to a specific house overrode it.
