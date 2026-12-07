@@ -27,6 +27,7 @@ import os
 import sqlite3
 import statistics
 import sys
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -44,7 +45,8 @@ DEFAULT_CONFIG = {
     "locale": "en_US",
     "dynamic_namespace": "",      # found by setup, e.g. dynamic-<something>-us
     "static_namespace": "",
-    "connected_realm_id": None,
+    "ruleset_id": None,           # WoW Forever: rulesets replace realms
+    "connected_realm_id": None,   # older Classic-style API, fallback only
     "auction_house_id": None,
     "market_label": "",
     "addon_data_dir": "",         # ..._forever_/Interface/AddOns/GoblinLedger_Data
@@ -55,9 +57,6 @@ DEFAULT_CONFIG = {
 
 # Namespaces to try when looking for Forever. The first one that answers wins.
 NAMESPACE_GUESSES = [
-    "dynamic-forever-{r}",
-    "dynamic-forever1x-{r}",
-    "dynamic-wowforever-{r}",
     "dynamic-classic1x-{r}",
     "dynamic-classicann-{r}",
     "dynamic-classic-{r}",
@@ -135,7 +134,7 @@ class Api:
                 with urllib.request.urlopen(req, timeout=120) as r:
                     return json.load(r), dict(r.headers)
             except urllib.error.HTTPError as e:
-                if e.code in (304, 404):
+                if e.code in (304, 403, 404):
                     return None, dict(e.headers or {})
                 if e.code == 401:
                     self.token = None
@@ -436,11 +435,20 @@ def export_lua(con: sqlite3.Connection, cfg: dict, out_dir: str | None = None) -
 # Commands
 # --------------------------------------------------------------------------
 def fetch_once(cfg: dict, api: Api, con: sqlite3.Connection, verbose: bool = True) -> bool:
-    if not (cfg.get("dynamic_namespace") and cfg.get("connected_realm_id") and cfg.get("auction_house_id")):
+    if not (cfg.get("dynamic_namespace") and cfg.get("auction_house_id")
+            and (cfg.get("ruleset_id") or cfg.get("connected_realm_id"))):
         raise SystemExit("Market not chosen yet. Run: python goblin_sync.py setup")
     last = con.execute("SELECT last_modified FROM snapshots ORDER BY ts DESC LIMIT 1").fetchone()
-    path = f'/data/wow/connected-realm/{cfg["connected_realm_id"]}/auctions/{cfg["auction_house_id"]}'
+    if cfg.get("ruleset_id"):
+        path = f'/data/wow/ruleset/{cfg["ruleset_id"]}/auctions/{cfg["auction_house_id"]}'
+    else:
+        path = f'/data/wow/connected-realm/{cfg["connected_realm_id"]}/auctions/{cfg["auction_house_id"]}'
     data, headers = api.get(path, cfg["dynamic_namespace"], if_modified_since=last[0] if last else None)
+    if data and cfg.get("ruleset_id"):
+        # Forever keeps commodities (stackable mats) per house, in a separate list
+        com, _ = api.get(path + "/commodities", cfg["dynamic_namespace"])
+        if com and com.get("auctions"):
+            data["auctions"] = (data.get("auctions") or []) + com["auctions"]
     if not data:
         if verbose:
             print(stamp(), "No new auction data yet (Blizzard updates about once an hour).")
@@ -454,7 +462,7 @@ def fetch_once(cfg: dict, api: Api, con: sqlite3.Connection, verbose: bool = Tru
         ts = int(email.utils.parsedate_to_datetime(lm).timestamp()) if lm else int(time.time())
     except (TypeError, ValueError):
         ts = int(time.time())
-    stats = ingest(con, ts, data.get("auctions", []), lm)
+    stats = ingest(con, ts, data.get("auctions") or [], lm)
     prune(con, int(cfg.get("history_days", 28)))
     named = fetch_item_info(api, con, cfg, int(cfg.get("names_per_run", 1500)))
     out = export_lua(con, cfg)
@@ -485,6 +493,103 @@ def ask(prompt: str, default: str = "") -> str:
     return v or default
 
 
+def _id_from(entry: dict, kind: str) -> int | None:
+    if entry.get("id") is not None:
+        return int(entry["id"])
+    href = (entry.get("key") or {}).get("href", "") if isinstance(entry.get("key"), dict) else ""
+    m = re.search(rf"/{kind}/(\d+)", href)
+    return int(m.group(1)) if m else None
+
+
+def setup_forever(cfg: dict, api: "Api") -> bool:
+    """WoW Forever: no realms. Rulesets (PvP, Normal, RP, RP-PvP) each list the auction houses."""
+    ns = f'dynamic-forever-{cfg["region"]}'
+    index, _ = api.get("/data/wow/ruleset/index", ns)
+    rulesets = (index or {}).get("rulesets") or []
+    print(f"  {ns} rulesets: {'found ' + str(len(rulesets)) if rulesets else 'nothing'}")
+    if not rulesets:
+        return False
+    rs_opts = []
+    for r in rulesets:
+        rid = _id_from(r, "ruleset")
+        if rid is None:
+            continue
+        name = r.get("name")
+        if not name:
+            d, _ = api.get(f"/data/wow/ruleset/{rid}", ns)
+            name = (d or {}).get("name", f"Ruleset {rid}")
+        rs_opts.append((rid, name if isinstance(name, str) else str(name)))
+    print("\nServer types:")
+    pick = 0
+    for i, (rid, name) in enumerate(rs_opts):
+        print(f"  {i + 1}. {name}")
+        low = name.lower()
+        if pick == 0 and "pvp" in low and "role" not in low:
+            pick = i + 1
+    choice = int(ask("Pick your server type", str(pick or 1)))
+    rid, rname = rs_opts[choice - 1]
+
+    houses, _ = api.get(f"/data/wow/ruleset/{rid}/auctions/", ns)   # trailing slash required
+    hlist = (houses or {}).get("auctions") or []
+    h_opts = []
+    for h in hlist:
+        hid = _id_from(h, "auctions")
+        if hid is not None:
+            h_opts.append((hid, h.get("name") if isinstance(h.get("name"), str) else str(h.get("name", hid))))
+    if not h_opts:
+        print("Found the server type but no auction houses. Send Claude this window.")
+        return False
+    print("\nAuction houses:")
+    hpick = 0
+    for i, (hid, name) in enumerate(h_opts):
+        print(f"  {i + 1}. {name} (id {hid})")
+        if hpick == 0 and "alliance" in name.lower():
+            hpick = i + 1
+    hchoice = int(ask("Pick your auction house", str(hpick or 1)))
+    hid, hname = h_opts[hchoice - 1]
+
+    cfg["dynamic_namespace"] = ns
+    cfg["static_namespace"] = f'static-forever-{cfg["region"]}'
+    cfg["ruleset_id"], cfg["auction_house_id"] = rid, hid
+    cfg["connected_realm_id"] = None
+    cfg["market_label"] = f"WoW Forever {rname} - {hname} ({hid})"
+    return True
+
+
+def setup_realms(cfg: dict, api: "Api") -> bool:
+    """Fallback for realm-based Classic-style namespaces."""
+    tries = [g.format(r=cfg["region"]) for g in NAMESPACE_GUESSES]
+    found = None
+    for ns in tries:
+        data, _ = api.get("/data/wow/connected-realm/index", ns)
+        ok = bool(data and data.get("connected_realms"))
+        print(f"  {ns} realms: {'found' if ok else 'nothing'}")
+        if ok and not found:
+            found = (ns, data)
+    if not found:
+        return False
+    ns, index = found
+    options = []
+    for cr in index["connected_realms"]:
+        cr_id = int(cr["href"].split("/connected-realm/")[1].split("?")[0])
+        detail, _ = api.get(f"/data/wow/connected-realm/{cr_id}", ns)
+        realms = (detail or {}).get("realms", [])
+        names = ", ".join(r.get("name", "?") for r in realms)
+        houses, _ = api.get(f"/data/wow/connected-realm/{cr_id}/auctions/index", ns)
+        for h in (houses or {}).get("auctions", []):
+            options.append((cr_id, int(h["id"]), f"{names} - {h.get('name', h['id'])}"))
+    if not options:
+        return False
+    for i, (_, _, label) in enumerate(options):
+        print(f"  {i + 1}. {label}")
+    choice = int(ask("Pick your market number", "1"))
+    cr_id, ah_id, label = options[choice - 1]
+    cfg["dynamic_namespace"], cfg["static_namespace"] = ns, ns.replace("dynamic-", "static-", 1)
+    cfg["connected_realm_id"], cfg["auction_house_id"], cfg["market_label"] = cr_id, ah_id, label
+    cfg["ruleset_id"] = None
+    return True
+
+
 def cmd_setup(cfg: dict) -> None:
     print("\n== Goblin Ledger setup ==\n")
     cfg["client_id"] = ask("Blizzard API Client ID", cfg.get("client_id", ""))
@@ -493,53 +598,12 @@ def cmd_setup(cfg: dict) -> None:
     api = Api(cfg)
     api._auth()
     print("Keys work.\n\nLooking for WoW Forever in Blizzard's API...")
-
-    found = None
-    tries = ([cfg["dynamic_namespace"]] if cfg.get("dynamic_namespace") else []) + \
-            [g.format(r=cfg["region"]) for g in NAMESPACE_GUESSES]
-    for ns in tries:
-        data, _ = api.get("/data/wow/connected-realm/index", ns)
-        if data and data.get("connected_realms"):
-            print(f"  {ns}: {len(data['connected_realms'])} connected realm(s)")
-            found = found or (ns, data)
-        else:
-            print(f"  {ns}: nothing")
-    if not found:
-        print("\nNone of the known namespaces answered. Send Claude this output.\n"
-              "If you know the Forever namespace, put it in config.json as dynamic_namespace and rerun setup.")
+    if setup_forever(cfg, api) or setup_realms(cfg, api):
+        pass
+    else:
+        print("\nCouldn't find any WoW Forever auction houses. Send Claude this whole window.")
         save_config(cfg)
         return
-    ns, index = found
-    if input(f"\nUse {ns}? (Y/n): ").strip().lower() == "n":
-        ns = ask("Type the namespace to use")
-        index, _ = api.get("/data/wow/connected-realm/index", ns)
-    cfg["dynamic_namespace"] = ns
-    cfg["static_namespace"] = ns.replace("dynamic-", "static-", 1)
-
-    print("\nMarkets found:")
-    options = []
-    for cr in index["connected_realms"]:
-        cr_id = int(cr["href"].split("/connected-realm/")[1].split("?")[0])
-        detail, _ = api.get(f"/data/wow/connected-realm/{cr_id}", ns)
-        realms = (detail or {}).get("realms", [])
-        names = ", ".join(r.get("name", "?") for r in realms)
-        rtype = realms[0].get("type", {}).get("name", "?") if realms else "?"
-        houses, _ = api.get(f"/data/wow/connected-realm/{cr_id}/auctions/index", ns)
-        for h in (houses or {}).get("auctions", []):
-            options.append((cr_id, int(h["id"]), f"{names} [{rtype}] - {h.get('name', h['id'])}"))
-    if not options:
-        print("Found realms but no auction houses. Send Claude this output.")
-        save_config(cfg)
-        return
-    pick = 0
-    for i, (_, _, label) in enumerate(options):
-        print(f"  {i + 1}. {label}")
-        lab = label.lower()
-        if "pvp" in lab and "alliance" in lab and "rp" not in lab.replace("pvp", "") and pick == 0:
-            pick = i + 1
-    choice = ask("Pick your market number", str(pick or 1))
-    cr_id, ah_id, label = options[int(choice) - 1]
-    cfg["connected_realm_id"], cfg["auction_house_id"], cfg["market_label"] = cr_id, ah_id, label
 
     guesses = guess_wow_dirs()
     default_dir = cfg.get("addon_data_dir") or (guesses[0] if guesses else "")

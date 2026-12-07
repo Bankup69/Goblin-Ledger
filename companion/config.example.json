@@ -5,6 +5,7 @@
   "locale": "en_US",
   "dynamic_namespace": "",
   "static_namespace": "",
+  "ruleset_id": null,
   "connected_realm_id": null,
   "auction_house_id": null,
   "market_label": "",

@@ -46,3 +46,14 @@ Forever's own recipe data - no more vanilla-only database.
 - Names for Forever-only items are fetched from the game client and remembered.
 - tools/build_recipe_db.py now merges the Forever data (read as plain data by tools/luadata.py,
   never executed) with vmangos NPC coordinates.
+
+## 0.3.1 - 2026-12-07
+Sync app fix: setup crashed with "HTTP Error 403" on WoW Forever.
+- WoW Forever has no realms in Blizzard's API; it uses rulesets (PvP, Normal, Roleplay, Roleplay PvP).
+  Setup now reads /data/wow/ruleset/index in dynamic-forever-{region}, lets you pick server type
+  (defaults to PvP) and auction house (defaults to Alliance).
+- Hourly sync reads /data/wow/ruleset/{id}/auctions/{house} plus that house's /commodities list
+  (stackable mats live there on Forever).
+- Item names come from static-forever-{region}.
+- A 403 from Blizzard is now treated as "not here, try the next option" instead of crashing.
+- Old realm-based lookup kept as a fallback.
