@@ -1,4 +1,4 @@
-# Goblin Ledger installer 0.3.3
+# Goblin Ledger installer 0.4.1
 # Cleans up every stray copy, then installs to ONE fixed place: C:\GoblinLedger
 # Writes a log to the Desktop and never closes without showing you why.
 
@@ -16,7 +16,7 @@ function Warn($msg) { Write-Host $msg -ForegroundColor Yellow }
 $script:Problem = $null
 
 try {
-    Say "== Goblin Ledger installer 0.3.3 ==" "Green"
+    Say "== Goblin Ledger installer 0.4.1 ==" "Green"
     Say "A log of everything is being saved to your Desktop as GoblinLedger-install-log.txt"
     Write-Host ""
 
@@ -202,6 +202,9 @@ try {
         Set-Content -Encoding ASCII (Join-Path $AppRoot "setup.bat")
     "@echo off`r`ntitle Goblin Ledger Sync`r`ncd /d `"%~dp0`"`r`n`"$Python`" goblin_sync.py run`r`necho.`r`necho The sync stopped. Read the lines above.`r`npause`r`n" |
         Set-Content -Encoding ASCII (Join-Path $AppRoot "start_sync.bat")
+
+    "@echo off`r`ntitle Goblin Ledger Probe`r`ncd /d `"%~dp0`"`r`n`"$Python`" goblin_sync.py probe`r`necho.`r`npause`r`n" |
+        Set-Content -Encoding ASCII (Join-Path $AppRoot "probe.bat")
 
     $ws = New-Object -ComObject WScript.Shell
     foreach ($place in @($Desktop, [Environment]::GetFolderPath("Startup"))) {

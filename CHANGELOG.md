@@ -113,3 +113,15 @@ Track several auction houses at once, not one.
 Tested: setup picks both houses; per-house rows land in the database; the generated
 Data.lua was loaded into a real Lua runtime and the addon's own Prices:Get returned the
 cheaper house per item under "Cheapest of mine" and the correct single house when pinned.
+
+## 0.4.1 - 2026-12-07
+Setup crashed with AttributeError: 'str' object has no attribute 'get'.
+- /data/wow/ruleset/{id} returns "auctions" as a single {"href": ...} link to the index,
+  not a list of houses. Iterating it yielded the string "href". 0.3.4 assumed a list.
+  _houses_from now accepts only a genuine list of objects and falls back to the full
+  index otherwise; _id_from ignores anything that isn't a dict.
+- Consequence: Blizzard gives no documented way to tell which of the 15 houses belong to
+  which ruleset, so setup lists all of them. With 0.4.0 multi-select that is workable
+  but still requires knowing your own house id.
+- New "probe" command (probe.bat) dumps the ruleset index, each ruleset's detail and the
+  first few auction-house entries verbatim. Small payloads only, no auction dumps.

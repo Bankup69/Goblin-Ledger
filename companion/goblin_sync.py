@@ -573,6 +573,8 @@ def ask(prompt: str, default: str = "") -> str:
 
 
 def _id_from(entry: dict, kind: str) -> int | None:
+    if not isinstance(entry, dict):
+        return None
     if entry.get("id") is not None:
         return int(entry["id"])
     href = (entry.get("key") or {}).get("href", "") if isinstance(entry.get("key"), dict) else ""
@@ -611,8 +613,14 @@ def setup_forever(cfg: dict, api: "Api") -> bool:
     # /auctions/ returns every house on every ruleset (15 of them), which is useless for
     # picking yours. The ruleset's own detail lists only its three houses, so prefer that.
     def _houses_from(entries):
+        # Depending on the endpoint this is a list of house objects, or a single
+        # {"href": ...} link to the index. Only the first form is usable.
+        if not isinstance(entries, list):
+            return []
         out = []
-        for h in entries or []:
+        for h in entries:
+            if not isinstance(h, dict):
+                continue
             hid = _id_from(h, "auctions")
             if hid is None:
                 continue
@@ -740,6 +748,39 @@ def cmd_setup(cfg: dict) -> None:
     print("\nDone. Start the hourly sync with start_sync.bat (or: python goblin_sync.py run).")
 
 
+def cmd_probe(cfg: dict) -> None:
+    """Print what Blizzard actually returns for rulesets and auction houses.
+
+    Only the small index/detail payloads, never a full auction dump, so it is quick.
+    """
+    api = Api(cfg)
+    api._auth()
+    ns = f'dynamic-forever-{cfg.get("region", "us")}'
+    print(f"namespace: {ns}\n")
+
+    index, _ = api.get("/data/wow/ruleset/index", ns)
+    print("--- /data/wow/ruleset/index ---")
+    print(json.dumps(index, indent=2)[:2000])
+
+    rulesets = (index or {}).get("rulesets") or []
+    for r in rulesets:
+        rid = _id_from(r, "ruleset")
+        if rid is None:
+            continue
+        detail, _ = api.get(f"/data/wow/ruleset/{rid}", ns)
+        print(f"\n--- /data/wow/ruleset/{rid} ---")
+        print(json.dumps(detail, indent=2)[:2000])
+
+    first = _id_from(rulesets[0], "ruleset") if rulesets else None
+    if first is not None:
+        houses, _ = api.get(f"/data/wow/ruleset/{first}/auctions/", ns)
+        print(f"\n--- /data/wow/ruleset/{first}/auctions/  (first 3 entries in full) ---")
+        entries = (houses or {}).get("auctions") or []
+        print(f"total entries: {len(entries)}")
+        print(json.dumps(entries[:3], indent=2)[:2000])
+    print("\nSend all of the above to Claude.")
+
+
 def cmd_run(cfg: dict) -> None:
     api, con = Api(cfg), db_connect()
     every = max(5, int(cfg.get("check_every_minutes", 15))) * 60
@@ -772,7 +813,7 @@ def cmd_status(cfg: dict) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Goblin Ledger price sync for WoW Forever")
-    p.add_argument("command", choices=["setup", "once", "run", "export", "status"])
+    p.add_argument("command", choices=["setup", "once", "run", "export", "status", "probe"])
     args = p.parse_args()
     cfg = load_config()
     if args.command == "setup":
@@ -785,6 +826,8 @@ def main() -> None:
         print("Wrote", export_lua(db_connect(), cfg))
     elif args.command == "status":
         cmd_status(cfg)
+    elif args.command == "probe":
+        cmd_probe(cfg)
 
 
 if __name__ == "__main__":
